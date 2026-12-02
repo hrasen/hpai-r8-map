@@ -1,7 +1,7 @@
 {
-  "updated_at": "2026-12-02T15:40:25",
+  "updated_at": "2026-12-02T16:40:26",
   "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-37.pdf",
+  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-39.pdf",
   "total_records": 7,
   "cases": [
     {
@@ -76,7 +76,7 @@
       "progress_rate": 100.0,
       "status": "殺処分完了",
       "culling_start": "11月30日 8時00分",
-      "culling_end": "12月1日(火)午後6時30分",
+      "culling_end": "12月1日 18時30分",
       "progress_note": "愛知県公表（確定値 / 12月1日(火)午後6時30分 / 防疫措置完了）",
       "maff_press_url": "https://www.maff.go.jp/j/press/syouan/douei/261130.html",
       "pref_portal_url": "https://www.pref.aichi.jp/soshiki/chikusan/chikusan2026-hpai.html",
