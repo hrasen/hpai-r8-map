@@ -1,4 +1,5 @@
 import argparse
+import base64
 import csv
 import hashlib
 import io
@@ -8,6 +9,7 @@ import os
 import re
 import shutil
 import smtplib
+import subprocess
 import unicodedata
 from datetime import datetime
 from email.message import EmailMessage
@@ -40,6 +42,12 @@ GDRIVE_HTML_PATH = (
     os.getenv("HPAI_GDRIVE_HTML_PATH", r"G:\マイドライブ\HPAI_Map\index.html")
     if os.name == "nt"
     else ""
+)
+# GitHub Pages自動同期先リポジトリ（ローカル実行時のみ gh CLI 経由で即反映。GitHub Actions上では自動スキップ）
+GITHUB_PAGES_REPO = (
+    ""
+    if os.getenv("GITHUB_ACTIONS") == "true"
+    else os.getenv("HPAI_GITHUB_REPO", "hrasen/hpai-r8-map")
 )
 LOG_FILE = "hpai_monitor.log"
 LOG_BACKUP_DAYS = 30
@@ -875,6 +883,112 @@ def build_standalone_html(
             logger.warning("Google Driveへのコピーに失敗: %s", e)
 
 
+def _find_gh_executable() -> str | None:
+    """タスクスケジューラ等の限定PATH環境でも gh.exe を見つけ出す"""
+    found = shutil.which("gh")
+    if found:
+        return found
+    candidates = [
+        r"C:\Program Files\GitHub CLI\gh.exe",
+        r"C:\Program Files (x86)\GitHub CLI\gh.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\GitHub CLI\gh.exe"),
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _gh_api_json(
+    gh_bin: str,
+    endpoint: str,
+    method: str = "GET",
+    payload: dict | None = None,
+) -> dict:
+    """gh api を実行してJSONレスポンスを返す"""
+    cmd = [gh_bin, "api", "--method", method, endpoint]
+    stdin_bytes = None
+    if payload is not None:
+        cmd.extend(["--input", "-"])
+        stdin_bytes = json.dumps(payload).encode("utf-8")
+    proc = subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=30)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"gh api {method} {endpoint} failed: {err}")
+    return json.loads(proc.stdout.decode("utf-8"))
+
+
+def publish_to_github_pages(
+    file_paths: list[str],
+    updated_at: str = "",
+    repo: str = GITHUB_PAGES_REPO,
+) -> None:
+    """更新ファイルを1コミットで GitHub リポジトリ（main）へ反映し、GitHub Pages を即時更新する"""
+    if not repo:
+        return
+    gh_bin = _find_gh_executable()
+    if not gh_bin:
+        logger.warning("gh CLIが見つからないため GitHub Pages 自動同期をスキップしました。")
+        return
+
+    existing_files = [p for p in file_paths if os.path.exists(p)]
+    if not existing_files:
+        return
+
+    try:
+        ref = _gh_api_json(gh_bin, f"repos/{repo}/git/ref/heads/main")
+        base_commit_sha = ref["object"]["sha"]
+        base_commit = _gh_api_json(gh_bin, f"repos/{repo}/git/commits/{base_commit_sha}")
+        base_tree_sha = base_commit["tree"]["sha"]
+
+        tree_entries = []
+        for path in existing_files:
+            with open(path, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode("ascii")
+            blob = _gh_api_json(
+                gh_bin,
+                f"repos/{repo}/git/blobs",
+                method="POST",
+                payload={"content": b64, "encoding": "base64"},
+            )
+            rel_name = os.path.basename(path)
+            tree_entries.append(
+                {
+                    "path": rel_name,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": blob["sha"],
+                }
+            )
+
+        new_tree = _gh_api_json(
+            gh_bin,
+            f"repos/{repo}/git/trees",
+            method="POST",
+            payload={"base_tree": base_tree_sha, "tree": tree_entries},
+        )
+        msg_ts = updated_at.replace("T", " ") if updated_at else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        new_commit = _gh_api_json(
+            gh_bin,
+            f"repos/{repo}/git/commits",
+            method="POST",
+            payload={
+                "message": f"Auto-update HPAI R8 data ({msg_ts} JST)",
+                "tree": new_tree["sha"],
+                "parents": [base_commit_sha],
+            },
+        )
+        _gh_api_json(
+            gh_bin,
+            f"repos/{repo}/git/refs/heads/main",
+            method="PATCH",
+            payload={"sha": new_commit["sha"]},
+        )
+        logger.info("GitHub Pagesへ自動同期完了: https://github.com/%s (commit %s)", repo, new_commit["sha"][:7])
+    except Exception as e:
+        logger.warning("GitHub Pagesへの自動同期に失敗: %s", e)
+
+
 # ==========================================
 # 差分検知・通知送信
 # ==========================================
@@ -1088,6 +1202,12 @@ def main() -> None:
             "pdf_hash": pdf_hash,
             "last_updated": output_data["updated_at"],
         }
+    )
+
+    # ローカルPCからの実行時に GitHub Pages へも即反映
+    publish_to_github_pages(
+        [OUTPUT_HTML, OUTPUT_JSON, STATE_FILE],
+        updated_at=output_data["updated_at"],
     )
     logger.info(f"JSON出力完了: {OUTPUT_JSON}（抽出件数: {len(cases)}件）")
 
