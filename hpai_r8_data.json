@@ -1,7 +1,7 @@
 {
-  "updated_at": "2026-12-03T09:40:24",
+  "updated_at": "2026-12-05T02:54:49",
   "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-39.pdf",
+  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-42.pdf",
   "total_records": 7,
   "cases": [
     {
@@ -136,7 +136,7 @@
       "progress_rate": 5.1,
       "status": "殺処分中",
       "culling_start": "12月1日 8時30分",
-      "culling_end": "",
+      "culling_end": "12月3日 18時30分",
       "progress_note": "埼玉県公表（12月1日 12時00分現在）",
       "maff_press_url": "https://www.maff.go.jp/j/press/syouan/douei/261201.html",
       "pref_portal_url": "https://www.pref.saitama.lg.jp/a0908/2026hpaikennaihassei.html",
