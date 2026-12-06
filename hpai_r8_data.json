@@ -1,8 +1,8 @@
 {
-  "updated_at": "2026-12-05T02:54:49",
+  "updated_at": "2026-12-06T20:58:16",
   "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
   "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-42.pdf",
-  "total_records": 7,
+  "total_records": 8,
   "cases": [
     {
       "case_no": 1,
@@ -131,18 +131,38 @@
       "location_raw": "埼玉県1 養鶏場 (埼玉県杉戸町)",
       "confirm_date": "令和8年 12月1日",
       "target_birds_info": "約1.8万羽 (採卵鶏・ケージ飼い)",
-      "target_birds_num": 17500,
-      "culled_birds_num": 900,
-      "progress_rate": 5.1,
-      "status": "殺処分中",
+      "target_birds_num": 18000,
+      "culled_birds_num": 17504,
+      "progress_rate": 100.0,
+      "status": "殺処分完了",
       "culling_start": "12月1日 8時30分",
       "culling_end": "12月3日 18時30分",
-      "progress_note": "埼玉県公表（12月1日 12時00分現在）",
+      "progress_note": "埼玉県公表（12月2日(水曜日)10時00分 防疫措置完了）",
       "maff_press_url": "https://www.maff.go.jp/j/press/syouan/douei/261201.html",
       "pref_portal_url": "https://www.pref.saitama.lg.jp/a0908/2026hpaikennaihassei.html",
-      "pref_press_url": "https://www.pref.saitama.lg.jp/a0908/news/page/news2026120103.html",
+      "pref_press_url": "https://www.pref.saitama.lg.jp/a0908/news/page/news2026120302.html",
       "lat": 36.025556,
       "lng": 139.736667
+    },
+    {
+      "case_no": 7,
+      "prefecture": "宮崎県",
+      "municipality": "都城市",
+      "location_raw": "宮崎県1 養鶏場 (宮崎県都城市)",
+      "confirm_date": "令和8年 12月5日",
+      "target_birds_info": "約5.3万羽(肉用鶏)",
+      "target_birds_num": 53000,
+      "culled_birds_num": 53000,
+      "progress_rate": 100.0,
+      "status": "殺処分完了",
+      "culling_start": "12月5日 7時00分",
+      "culling_end": "12月6日午前7時",
+      "progress_note": "宮崎県公表（第4報・12月6日午前7時 防疫措置完了）",
+      "maff_press_url": "https://www.maff.go.jp/j/press/syouan/douei/261205.html",
+      "pref_portal_url": "https://www.pref.miyazaki.lg.jp/shigoto/chikusangyo/densenbyo/influenza/r8/20261204203454.html",
+      "pref_press_url": "https://www.pref.miyazaki.lg.jp/documents/114747/114747_20261206022417-1.pdf",
+      "lat": 31.719722,
+      "lng": 131.061667
     }
   ]
 }
