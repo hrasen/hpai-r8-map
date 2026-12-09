@@ -9,10 +9,12 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from unittest import mock
 
 import requests
@@ -306,15 +308,33 @@ def main() -> None:
                 verify_case8_in_real_dom(os.path.join(tmp, hm.OUTPUT_HTML))
                 print("[PASS] Step 1: main() with unmerged PDF + Case 8 press release (all 7 manual cases + Case 8 real DOM '未確認')")
 
-                # 2. 2回目 main() 実行（変動なし -> 全手動値と8例目保持 + checked_at 維持/更新）
-                hm.main()
+                # 2. 2回目 main() 実行（変動なし＋時刻を進めた状態 -> 全3ファイルの checked_at が同じ新時刻に更新されること）
+                t_future = datetime(2026, 12, 10, 9, 5, 0, tzinfo=hm.JST)
+
+                class _FutureDateTime(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return t_future if tz is not None else t_future.replace(tzinfo=None)
+
+                with mock.patch.object(hm, "datetime", _FutureDateTime):
+                    hm.main()
                 assert sha256_file(hm.MANUAL_OVERRIDES_FILE) == orig_manual_hash
                 with open(hm.OUTPUT_JSON, "r", encoding="utf-8") as f:
                     out2 = json.load(f)
+                with open(hm.STATE_FILE, "r", encoding="utf-8") as f:
+                    st2 = json.load(f)
+                with open(hm.OUTPUT_HTML, "r", encoding="utf-8") as f:
+                    html2 = f.read()
+                m_meta = re.search(r"/\*\s*META_START\s*\*/\s*const META = (\{[\s\S]*?\});\s*/\*\s*META_END\s*\*/", html2)
+                assert m_meta, "META block missing in index.html after 2nd run"
+                html_meta2 = json.loads(m_meta.group(1))
+                expected_checked = "2026-12-10T09:05+09:00"
+                assert out2["meta"]["checked_at"] == expected_checked, f"JSON checked_at not updated: {out2['meta']['checked_at']}"
+                assert st2["last_checked"] == expected_checked, f"state last_checked not updated: {st2['last_checked']}"
+                assert html_meta2["checked_at"] == expected_checked, f"index.html META.checked_at not updated: {html_meta2['checked_at']}"
                 assert len(out2["cases"]) == 8
                 assert_all_manual_fields(out2["cases"], manual_data)
-                assert out2["meta"]["checked_at"]
-                print("[PASS] Step 2: 2nd main() run preserves all 8 cases & manual overrides")
+                print("[PASS] Step 2: 2nd main() run (no-change) updates checked_at identically in JSON, state & index.html META")
 
                 # 3. 報道発表一覧タイムアウト障害注入 -> 8例目が消えず保持されること
                 before_timeout_json = sha256_file(hm.OUTPUT_JSON)
@@ -364,6 +384,49 @@ def main() -> None:
                 assert "12月19日 0時00分解除" in c3_v2["restriction_zone_note"]
                 assert_all_manual_fields(out_v2["cases"], manual_data)
                 print("[PASS] Step 4: next-PDF (12/11) updates coverage_note dynamically & lifts Case 3 restriction zone")
+
+                # 5. 全事例完了時（has_active_cases=False）の早期リターン経路でも3ファイルの checked_at が同一更新されること
+                with tempfile.TemporaryDirectory(prefix="hpai_early_refresh_") as tmp2:
+                    for fname in (hm.MANUAL_OVERRIDES_FILE, hm.TEMPLATE_HTML, hm.COORDS_CSV):
+                        shutil.copy2(os.path.join(ROOT, fname), os.path.join(tmp2, fname))
+                    os.chdir(tmp2)
+                    try:
+                        def _fetch_7_only(url, *a, **kw):
+                            if url == hm.MAFF_PRESS_INDEX_URL:
+                                return FakeResp(url, text="<html><body></body></html>")
+                            if url.endswith("r8_hpai_kokunai-47.pdf"):
+                                return FakeResp(url, content=pdf_v1_bytes)
+                            raise AssertionError(f"Unexpected URL: {url}")
+
+                        t_early = datetime(2026, 12, 10, 10, 15, 0, tzinfo=hm.JST)
+
+                        class _EarlyDT(datetime):
+                            @classmethod
+                            def now(cls, tz=None):
+                                return t_early if tz is not None else t_early.replace(tzinfo=None)
+
+                        with (
+                            mock.patch.object(hm, "fetch_page_links", return_value=("https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-47.pdf", [])),
+                            mock.patch.object(hm.requests, "get", side_effect=_fetch_7_only),
+                        ):
+                            hm.main()
+                            with mock.patch.object(hm, "datetime", _EarlyDT):
+                                hm.main()
+                        with open(hm.OUTPUT_JSON, "r", encoding="utf-8") as f:
+                            out_e = json.load(f)
+                        with open(hm.STATE_FILE, "r", encoding="utf-8") as f:
+                            st_e = json.load(f)
+                        with open(hm.OUTPUT_HTML, "r", encoding="utf-8") as f:
+                            html_e = f.read()
+                        me = re.search(r"/\*\s*META_START\s*\*/\s*const META = (\{[\s\S]*?\});\s*/\*\s*META_END\s*\*/", html_e)
+                        assert me, "META block missing in early-return index.html"
+                        exp_e = "2026-12-10T10:15+09:00"
+                        assert out_e["meta"]["checked_at"] == exp_e
+                        assert st_e["last_checked"] == exp_e
+                        assert json.loads(me.group(1))["checked_at"] == exp_e
+                        print("[PASS] Step 5: early-return no-change run (all completed) updates checked_at identically in JSON, state & index.html META")
+                    finally:
+                        os.chdir(tmp)
 
         finally:
             os.chdir(orig_cwd)
