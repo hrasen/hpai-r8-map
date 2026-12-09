@@ -42,7 +42,7 @@
 - **できなかった点・対象外**:
   - iPhone / iPad 実機の Safari での表示検証は未実施（ヘッドレス Chrome の 320×700〜1280×800 で検証）。
   - claude.ai 用のオフライン単体版（`artifact.html`・GeoJSON 埋め込み版）の生成は GitHub Pages 公開対象外のため移植していない。
-  - `.github/workflows/update-hpai.yml` の Pages 公開方式は指示に従い変更せず、下記の提案として記載。
+  - `.github/workflows/update-hpai.yml` を GitHub Actions による明示的 Pages 公開方式（`configure-pages` → `upload-pages-artifact` → `deploy-pages`）へ変更済み。
 
 ---
 
@@ -111,22 +111,22 @@
 
 ---
 
-## 4. 自動更新と GitHub Pages 公開方式の調査結果・改善提案
+## 4. 自動更新と GitHub Pages 公開方式（GitHub Actions へ一本化）
 
-### 調査結果
-1. `gh api repos/hrasen/hpai-r8-map/pages` の確認結果:
-   - `build_type: "legacy"`, `source: { "branch": "main", "path": "/" }`（branch 公開）。
-2. `git log` のコミット元分析:
-   - **`Auto-update HPAI R8 data (YYYY-MM-DD HH:MM:SS JST)`（author: `hrasen`）**: ローカル Windows 環境（タスクスケジューラ等）で実行された `hpai_monitor.py` 内の `publish_to_github_pages()` が、`gh api`（個人トークン）で `main` ブランチへ直接コミットを作成している。個人トークンによる push のため、legacy branch 公開でも GitHub Pages の再ビルドが走る。直近の 12/6〜12/8 の更新はすべてこちら。
-   - **`Update HPAI R8 data (YYYY-MM-DD HH:MM JST)`（author: `github-actions[bot]`）**: `.github/workflows/update-hpai.yml`（毎時15分）が `GITHUB_TOKEN` で push している（直近は `5799a0b` 2026-12-05 02:54 JST）。**GitHub Pages が legacy branch 公開のままでは、`GITHUB_TOKEN` による push で Pages の再ビルドが自動起動しない**仕様のため、ローカル PC が停止していると Actions が `main` を更新しても公開ページが古いままになる恐れがある。
+### 運用方針（オーナー決定 2026-12-09）
+- **Pages の公開元は GitHub Actions、PC のタスク（`HPAI_R8_Monitor`）は廃止**。
+- 毎時15分（JST）の cron および手動実行（`workflow_dispatch`）により、`.github/workflows/update-hpai.yml` だけでデータ更新・コミット・GitHub Pages 公開までを完結させる（Gmail 通知 secrets は維持）。
 
-### 提案（今回は未変更）
-野鳥版（`hpai-r8-wildbird-map/.github/workflows/update-hpai.yml`）と同様に、GitHub Pages の Build and deployment 設定を **GitHub Actions** に切り替え、`.github/workflows/update-hpai.yml` へ以下を追加することを推奨します:
+### 変更の背景（旧運用の調査結果）
+1. 従来の `gh api repos/hrasen/hpai-r8-map/pages` は `build_type: "legacy"`, `source: { "branch": "main", "path": "/" }`（branch 公開）だった。
+2. `git log` のコミット元を確認したところ、`Auto-update HPAI R8 data`（author: `hrasen`）はローカル PC のタスクスケジューラ（`HPAI_R8_Monitor`）から個人トークンで push されており、`Update HPAI R8 data`（author: `github-actions[bot]`）は GitHub Actions から `GITHUB_TOKEN` で push されていた。legacy branch 公開では `GITHUB_TOKEN` による push で Pages が再ビルドされない問題があった。
+
+### 実施したワークフロー変更（`.github/workflows/update-hpai.yml`）
+野鳥版（`hpai-r8-wildbird-map/.github/workflows/update-hpai.yml`）と同じ方式へ統一した:
 - `permissions` に `pages: write` と `id-token: write` を追加
 - `concurrency: { group: "pages", cancel-in-progress: false }` を追加
-- `actions/configure-pages@v5` → `_site/` に `index.html`・`hpai_r8_data.json`・`.nojekyll` を配置 → `actions/upload-pages-artifact@v3` → `deploy` ジョブで `actions/deploy-pages@v4` を実行
-
-これにより、ローカル PC 稼働の有無にかかわらず、毎時の GitHub Actions 実行だけで確実に GitHub Pages が最新化されます。
+- `Commit and push updated data` のあとに `actions/configure-pages@v5` → `_site/` 作成（公開に必要な `index.html`・`hpai_r8_data.json`・`.nojekyll` のみ）→ `actions/upload-pages-artifact@v3` を実行し、別ジョブ `deploy` で `actions/deploy-pages@v4` を実行
+- 正常終了した実行では毎回公開を実行（push 後に公開が失敗しても次回実行で公開し直せる構成）
 
 ---
 
