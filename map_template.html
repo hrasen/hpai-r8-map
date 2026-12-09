@@ -587,7 +587,10 @@ function showDetail(no) {
   const targetDetail = d.culled == null
     ? '未公表'
     : `${(d.culled / 10000).toFixed(1)}万（${d.culled.toLocaleString('ja-JP')}羽、農水省公表の殺処分対象概数）${d.related_facility ? `。計約${(d.culled / 10000).toLocaleString('ja-JP')}万羽（${d.culled_breakdown || `${d.address}の農場・${d.related_facility.address} 約${d.related_facility.flock.toLocaleString('ja-JP')}羽`}）、地図上の関連施設マーク` : ''}`;
-  const subtypeLine = `${d.subtype || defaultMissing}${d.subtype_source ? `（<a href="${d.subtype_source}" target="_blank" rel="noopener">農水省 遺伝子解析</a>）` : ''}`;
+  const subtypeLabel = d.subtype_source_label || '農水省 遺伝子解析';
+  const subtypeLine = `${d.subtype || defaultMissing}${d.subtype_source ? `（<a href="${d.subtype_source}" target="_blank" rel="noopener">${subtypeLabel}</a>）` : ''}`;
+  const cullingSchedLabel = d.culling_schedule_source_label || '出典';
+  const cullingSchedLine = `${formatCullingSchedule(d)}（府県公表${d.culling_schedule_source ? `・<a href="${d.culling_schedule_source}" target="_blank" rel="noopener">${cullingSchedLabel}</a>` : ''}）`;
   const rzStatus = d.restriction_zone_status ? `【${d.restriction_zone_status}】` : '';
   const rzLine = `${rzStatus}${d.restriction_zone_note || defaultMissing}${d.restriction_zone_source ? `（<a href="${d.restriction_zone_source}" target="_blank" rel="noopener">出典</a>）` : ''}`;
   const unverifiedBadge = isUnverified ? '<span class="badge-unverified">府県公表未確認</span>' : '';
@@ -598,7 +601,7 @@ function showDetail(no) {
       <dt>殺処分対象</dt><dd>${targetDetail}</dd>
       <dt>殺処分実績</dt><dd>${actualLine}</dd>${progressLine}
       <dt>防疫措置</dt><dd>${formatEpidemicControl(d)}（農水省全国集計）</dd>
-      <dt>殺処分</dt><dd>${formatCullingSchedule(d)}（府県公表）</dd>
+      <dt>殺処分</dt><dd>${cullingSchedLine}</dd>
       <dt>制限区域</dt><dd>${rzLine}</dd>
       <dt>亜型</dt><dd>${subtypeLine}</dd>
       <dt>座標の根拠</dt><dd>${d.coord_basis || '市町村役場所在地'}（農場の正確な場所は非公開）</dd>

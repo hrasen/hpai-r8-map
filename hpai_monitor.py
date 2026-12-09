@@ -54,7 +54,7 @@ GITHUB_PAGES_REPO = (
 )
 LOG_FILE = "hpai_monitor.log"
 LOG_BACKUP_DAYS = 30
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HPAI-Monitor/3.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HPAI-Monitor/3.1)"}
 DASH_CHARS = {"ー", "―", "—", "−", "-", "─", "ｰ"}
 
 # 優先アラート対象（東北6県）
@@ -174,7 +174,7 @@ def parse_farm_type(birds_info: str, location_raw: str) -> str:
     m = re.search(r"\((.+)\)", s)
     detail = m.group(1).strip() if m else ""
     if detail:
-        if "あひる" in detail or "うずら" in detail or "きじ" in detail or "だちょう" in detail or "エミュー" in detail:
+        if any(k in detail for k in ("あひる", "うずら", "きじ", "だちょう", "エミュー")):
             return detail.replace("(", "（").replace(")", "）")
         return f"養鶏場（{detail.replace('(', '（').replace(')', '）')}）"
     if "養鶏場" in location_raw:
@@ -389,7 +389,6 @@ def parse_progress_pdf(pdf_bytes: bytes, debug: bool = False) -> list[dict]:
                     )
 
                     if is_related:
-                        # 関連施設は直前の親事例に related_facility として統合（事例数には数えない）
                         if cases:
                             parent = cases[-1]
                             farm_birds = parent.get("culled") or 0
@@ -449,8 +448,10 @@ def fetch_html_soup(url: str) -> tuple[str, BeautifulSoup]:
     return r.url, BeautifulSoup(r.text, "html.parser")
 
 
-def fetch_maff_press_urls() -> dict[str, str]:
-    """農林水産省の報道発表一覧から国内各事例の報道発表URLを取得する"""
+def fetch_maff_press_urls() -> tuple[dict[str, str], bool]:
+    """農林水産省の報道発表一覧から国内各事例の報道発表URLを取得する。
+    戻り値: (URL辞書, 一覧取得に成功したか)
+    """
     urls = dict(KNOWN_MAFF_PRESS_URLS)
     try:
         resp = requests.get(MAFF_PRESS_INDEX_URL, headers=HEADERS, timeout=20)
@@ -470,9 +471,10 @@ def fetch_maff_press_urls() -> dict[str, str]:
                 case_key = m.group(1)
                 full_url = urljoin(MAFF_PRESS_INDEX_URL, a_tag["href"])
                 urls[case_key] = full_url
+        return urls, True
     except Exception as e:
         logger.warning(f"農水省報道発表一覧の取得に失敗: {e}")
-    return urls
+        return urls, False
 
 
 def _split_pref_city(addr: str) -> tuple[str, str]:
@@ -573,13 +575,18 @@ def parse_maff_press_release(case_num: int, url: str) -> dict | None:
 
 
 def merge_maff_press_cases(
-    pdf_cases: list[dict], maff_press_urls: dict[str, str]
-) -> list[dict]:
-    """進捗PDFにまだ反映されていない農水省個別発表の事例を取り込んで統合する"""
+    pdf_cases: list[dict],
+    maff_press_urls: dict[str, str],
+    prev_cases: list[dict] | None = None,
+) -> tuple[list[dict], bool]:
+    """進捗PDFにまだ反映されていない農水省個別発表の事例を取り込んで統合する。
+    戻り値: (統合済みリスト, 個別発表の取得・解析に失敗があったか)
+    """
     merged = list(pdf_cases)
     existing_nos = {int(c["no"]) for c in merged}
+    prev_map = {int(c["no"]): c for c in (prev_cases or []) if str(c.get("no", "")).isdigit()}
+    had_incomplete = False
 
-    # 既存事例にも最新の報道発表URLを反映
     for c in merged:
         key = str(c["no"])
         if key in maff_press_urls:
@@ -596,11 +603,20 @@ def merge_maff_press_cases(
             if rec is not None:
                 merged.append(rec)
                 existing_nos.add(case_num)
+            else:
+                had_incomplete = True
+                if case_num in prev_map:
+                    merged.append(dict(prev_map[case_num]))
+                    existing_nos.add(case_num)
         except Exception as e:
+            had_incomplete = True
             logger.warning(f"農水省個別発表の解析に失敗（国内{case_num}例目 / {url}）: {e}")
+            if case_num in prev_map:
+                merged.append(dict(prev_map[case_num]))
+                existing_nos.add(case_num)
 
     merged.sort(key=lambda x: int(x["no"]))
-    return merged
+    return merged, had_incomplete
 
 
 # ==========================================
@@ -688,12 +704,57 @@ def attach_coordinates(
 def load_manual_overrides(path: str = MANUAL_OVERRIDES_FILE) -> tuple[dict, str]:
     """manual_overrides.json を読み取り専用で読み込み、(データ辞書, SHA256ハッシュ) を返す"""
     if not os.path.exists(path):
-        return {"meta_overrides": {}, "cases": {}}, ""
+        return {"manual_press_updates": [], "cases": {}}, ""
     with open(path, "rb") as f:
         raw = f.read()
     digest = hashlib.sha256(raw).hexdigest()
     data = json.loads(raw.decode("utf-8"))
     return data, digest
+
+
+def _resolve_restriction_zone(c: dict, ov: dict | None) -> None:
+    """PDF の解除日時と人の確認済み解除（個別発表）・告示情報を構造化して統合する"""
+    pdf_exp = c.get("export_restriction_lifted")
+    pdf_mov = c.get("movement_restriction_lifted")
+    man_exp = ov.get("export_restriction_lifted_manual") if ov else None
+    man_mov = ov.get("movement_restriction_lifted_manual") if ov else None
+
+    eff_exp = pdf_exp or man_exp
+    eff_mov = pdf_mov or man_mov
+    c["export_restriction_lifted"] = eff_exp
+    c["movement_restriction_lifted"] = eff_mov
+
+    if eff_mov:
+        c["restriction_zone_status"] = "解除"
+        exp_basis = "農水省全国集計" if pdf_exp else ((ov or {}).get("export_restriction_lifted_basis") or "農水省個別発表")
+        mov_basis = "農水省全国集計" if pdf_mov else ((ov or {}).get("movement_restriction_lifted_basis") or "農水省個別発表")
+        parts = []
+        if eff_exp:
+            parts.append(f"搬出制限区域は{eff_exp}解除（{exp_basis}）")
+        parts.append(f"移動制限区域は{eff_mov}解除（{mov_basis}）")
+        c["restriction_zone_note"] = "、".join(parts)
+        c["restriction_zone_source"] = (
+            None
+            if pdf_mov and not (ov and ov.get("movement_restriction_lifted_source"))
+            else ((ov or {}).get("movement_restriction_lifted_source") or (ov or {}).get("restriction_zone_source"))
+        )
+    elif eff_exp:
+        c["restriction_zone_status"] = "一部解除"
+        exp_basis = "農水省全国集計" if pdf_exp else ((ov or {}).get("export_restriction_lifted_basis") or "農水省個別発表")
+        base_note = (ov or {}).get("restriction_zone_base_note") or ""
+        exp_text = f"搬出制限区域は{eff_exp}解除（{exp_basis}）、移動制限区域は未解除"
+        c["restriction_zone_note"] = f"{base_note}（{exp_text}）" if base_note else exp_text
+        c["restriction_zone_source"] = (ov or {}).get("restriction_zone_source")
+    elif ov:
+        base_status = ov.get("restriction_zone_base_status") or ov.get("restriction_zone_status") or "未確認"
+        base_note = ov.get("restriction_zone_base_note") or ov.get("restriction_zone_note") or "未確認"
+        c["restriction_zone_status"] = base_status
+        c["restriction_zone_note"] = f"{base_note}（全国集計では未解除）"
+        c["restriction_zone_source"] = ov.get("restriction_zone_source")
+    else:
+        c["restriction_zone_status"] = "未確認"
+        c["restriction_zone_note"] = "未確認（農水省初報・県告示の人の確認待ち）"
+        c["restriction_zone_source"] = None
 
 
 def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
@@ -710,8 +771,6 @@ def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
 
         if ov:
             c["verification_status"] = "確認済み"
-            # 自動取得の防疫措置日時・対象羽数は農水省全国集計を正としつつ、
-            # 人が確認した府県公表値・告示・亜型・詳細座標・注記を上乗せする
             for field in (
                 "lat",
                 "lng",
@@ -720,6 +779,7 @@ def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
                 "culled_breakdown",
                 "subtype",
                 "subtype_source",
+                "subtype_source_label",
                 "culled_actual",
                 "culled_actual_status",
                 "culled_actual_note",
@@ -727,9 +787,8 @@ def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
                 "culled_actual_source",
                 "culling_start",
                 "culling_end",
-                "restriction_zone_status",
-                "restriction_zone_note",
-                "restriction_zone_source",
+                "culling_schedule_source",
+                "culling_schedule_source_label",
                 "pref_portal_url",
                 "source_url",
                 "note",
@@ -737,40 +796,31 @@ def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
                 if field in ov:
                     c[field] = ov[field]
 
-            # 関連施設の人の確認値をマージ（自動取得の防疫措置日時は維持）
             if isinstance(ov.get("related_facility"), dict):
                 base_rel = dict(c.get("related_facility") or {})
                 base_rel.update(ov["related_facility"])
                 c["related_facility"] = base_rel
         else:
-            # 新規自動取得事例: 府県公表から人が確認すべき値は「未確認」と明示し、推測値を入れない
             c["verification_status"] = "未確認"
             c["subtype"] = "未確認"
             c["subtype_source"] = None
+            c["subtype_source_label"] = None
             c["culled_actual"] = None
             c["culled_actual_status"] = "未確認"
             c["culled_actual_note"] = "未確認"
             c["culled_actual_source"] = None
             c["culling_start"] = None
             c["culling_end"] = None
-            c["restriction_zone_status"] = "未確認"
-            c["restriction_zone_note"] = "未確認（農水省初報・県告示の人の確認待ち）"
-            c["restriction_zone_source"] = None
+            c["culling_schedule_source"] = None
+            c["culling_schedule_source_label"] = None
             c["pref_portal_url"] = None
             c["note"] = (
                 f"令和8年シーズン国内{c['no']}例目（自動取得）。"
                 f"府県公表の殺処分実績・殺処分日時・制限区域告示・亜型は未確認。"
             )
 
-        # 農水省全国集計の制限区域解除が自動で更新された場合のフォールバック整合
-        if not ov and c.get("movement_restriction_lifted"):
-            c["restriction_zone_status"] = "解除"
-            c["restriction_zone_note"] = f"移動制限区域 {c['movement_restriction_lifted']} 解除（農水省全国集計）"
-        elif not ov and c.get("export_restriction_lifted"):
-            c["restriction_zone_status"] = "一部解除"
-            c["restriction_zone_note"] = f"搬出制限区域 {c['export_restriction_lifted']} 解除（農水省全国集計）"
+        _resolve_restriction_zone(c, ov)
 
-        # 不要な内部キーは残さない
         c.pop("source_origin", None)
         if isinstance(c.get("related_facility"), dict):
             c["related_facility"].pop("prefecture", None)
@@ -779,6 +829,14 @@ def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
         merged_list.append(c)
 
     return merged_list
+
+
+def _short_md(iso_date: str) -> str:
+    """'2026-12-09' -> '12/9'"""
+    m = re.match(r"\d{4}-(\d{2})-(\d{2})", iso_date or "")
+    if not m:
+        return iso_date or ""
+    return f"{int(m.group(1))}/{int(m.group(2))}"
 
 
 def build_meta(
@@ -790,30 +848,40 @@ def build_meta(
     pdf_url: str,
     manual_data: dict,
 ) -> dict:
-    """画面ヘッダー・埋め込み用の META オブジェクトを構築する"""
+    """画面ヘッダー・埋め込み用の META オブジェクトを毎回取得結果から動的に構築する"""
     pdf_max_no = max((int(c["no"]) for c in pdf_cases), default=0)
     all_max_no = max((int(c["no"]) for c in all_cases), default=0)
-    meta_ov = manual_data.get("meta_overrides", {})
 
-    # PDF基準時の短縮表記（例: 12/8 15:00時点）
     short_as_of = ""
+    as_of_date = ""
     if as_of:
-        m = re.match(r"\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})", as_of)
+        m = re.match(r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})", as_of)
         if m:
-            short_as_of = f"{int(m.group(1))}/{int(m.group(2))} {int(m.group(3))}:{m.group(4)}時点"
+            as_of_date = m.group(1)
+            short_as_of = f"{_short_md(as_of_date)} {int(m.group(2))}:{m.group(3)}"
+
+    # PDF基準日より後に確認された手動個別発表のみを補足として反映（次版PDFで自動消滅）
+    manual_updates = [
+        u
+        for u in manual_data.get("manual_press_updates", [])
+        if u.get("date") and (not as_of_date or u["date"] > as_of_date)
+    ]
+    latest_manual_date = max((u["date"] for u in manual_updates), default="")
 
     if all_max_no > pdf_max_no:
         latest_press = next((c for c in reversed(all_cases) if int(c["no"]) == all_max_no), None)
-        press_date = latest_press["confirmed_date"][5:].replace("-", "/") if latest_press and latest_press.get("confirmed_date") else ""
-        press_date = re.sub(r"\b0(\d)", r"\1", press_date)
+        press_md = _short_md(latest_press.get("confirmed_date", "")) if latest_press else ""
         coverage_note = (
             f"全国集計（{short_as_of or '最新'}）に{pdf_max_no}例目まで反映、"
-            f"個別発表（{press_date}・国内{all_max_no}例目）まで反映"
+            f"個別発表（{press_md}・国内{all_max_no}例目）まで反映"
         )
-    elif meta_ov.get("coverage_note"):
-        coverage_note = meta_ov["coverage_note"]
+    elif latest_manual_date:
+        coverage_note = (
+            f"全国集計（{short_as_of or '最新'}・全{len(all_cases)}事例）"
+            f"＋{_short_md(latest_manual_date)}個別発表まで反映"
+        )
     else:
-        coverage_note = f"全国集計（{short_as_of or '最新'}）に全{len(all_cases)}事例を反映"
+        coverage_note = f"全国集計（{short_as_of or '最新'}・全{len(all_cases)}事例）"
 
     return {
         "as_of": as_of or checked_at,
@@ -990,15 +1058,20 @@ def publish_to_github_pages(
 # ==========================================
 # 差分検知・通知送信
 # ==========================================
-def load_previous_cases(json_path: str = OUTPUT_JSON) -> list[dict]:
-    """前回のJSONから事例リストを読み込む"""
+def load_previous_output(json_path: str = OUTPUT_JSON) -> dict:
+    """前回の出力JSON全体を読み込む"""
     if not os.path.exists(json_path):
-        return []
+        return {}
     try:
         with open(json_path, "r", encoding="utf-8") as f:
-            return json.load(f).get("cases", [])
+            return json.load(f)
     except Exception:
-        return []
+        return {}
+
+
+def load_previous_cases(json_path: str = OUTPUT_JSON) -> list[dict]:
+    """前回のJSONから事例リストを読み込む"""
+    return load_previous_output(json_path).get("cases", [])
 
 
 def summarize_changes(old_cases: list[dict], new_cases: list[dict]) -> tuple[list[str], bool]:
@@ -1038,6 +1111,10 @@ def summarize_changes(old_cases: list[dict], new_cases: list[dict]) -> tuple[lis
             elif prev.get("subtype") != c.get("subtype"):
                 changes.append(
                     f"【亜型更新】国内{key}例目 {loc}：{c.get('subtype')}"
+                )
+            elif prev.get("movement_restriction_lifted") != c.get("movement_restriction_lifted"):
+                changes.append(
+                    f"【制限区域解除】国内{key}例目 {loc}：{c.get('movement_restriction_lifted')}"
                 )
     return changes, has_priority_new
 
@@ -1108,6 +1185,30 @@ def save_state(state: dict) -> None:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+def _refresh_checked_at(
+    prev_output: dict,
+    prev_state: dict,
+    checked_at: str,
+    updated_at: str,
+    sync_gdrive: bool,
+) -> None:
+    """データ変動がない成功取得時に「最終確認」時刻のみを更新する"""
+    refreshed = dict(prev_output)
+    meta = dict(refreshed.get("meta") or {})
+    meta["checked_at"] = checked_at
+    refreshed["meta"] = meta
+    refreshed["updated_at"] = updated_at
+
+    with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
+        json.dump(refreshed, f, ensure_ascii=False, indent=2)
+
+    build_standalone_html(refreshed, sync_gdrive=sync_gdrive)
+
+    state = dict(prev_state)
+    state["last_checked"] = checked_at
+    save_state(state)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="令和8年度 高病原性鳥インフルエンザ監視スクリプト"
@@ -1137,14 +1238,22 @@ def main() -> None:
     pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
     prev_state = load_previous_state()
-    prev_cases = load_previous_cases(OUTPUT_JSON)
+    prev_output = load_previous_output(OUTPUT_JSON)
+    prev_cases = prev_output.get("cases", [])
     prev_case_keys = {str(c.get("no", c.get("case_no"))) for c in prev_cases}
 
     # 人の確認データ（読み取り専用）とハッシュを読み込む
     manual_data, manual_hash = load_manual_overrides(MANUAL_OVERRIDES_FILE)
 
-    # 農水省の個別報道発表一覧も毎回チェック（進捗PDF未更新の新規事例を即時検知）
-    maff_press_urls = fetch_maff_press_urls()
+    # 農水省の個別報道発表一覧も毎回チェック（取得障害時は公開データを保持して中断）
+    maff_press_urls, press_fetch_ok = fetch_maff_press_urls()
+    if not press_fetch_ok:
+        logger.warning(
+            "農水省報道発表一覧の取得が不完全なため、既存の公開データ（%d件）を保持して更新を中断します。次回実行時に再試行します。",
+            len(prev_cases),
+        )
+        return
+
     press_sig = hashlib.sha256(
         json.dumps(sorted(maff_press_urls.items()), ensure_ascii=False).encode("utf-8")
     ).hexdigest()
@@ -1159,6 +1268,10 @@ def main() -> None:
         c.get("epidemic_control_status") != "防疫措置完了" for c in prev_cases
     )
 
+    now_jst = datetime.now(JST)
+    checked_at = now_jst.strftime("%Y-%m-%dT%H:%M+09:00")
+    updated_at = now_jst.isoformat(timespec="seconds")
+
     if (
         not args.force
         and not pdf_changed
@@ -1166,8 +1279,22 @@ def main() -> None:
         and not manual_changed
         and not has_missing_press
         and not has_active_cases
+        and prev_output.get("meta")
+        and prev_cases
     ):
-        logger.info("進捗PDF・個別発表・手動確認データに変動はありません。処理を終了します。")
+        _refresh_checked_at(
+            prev_output=prev_output,
+            prev_state=prev_state,
+            checked_at=checked_at,
+            updated_at=updated_at,
+            sync_gdrive=not args.no_sync,
+        )
+        if not args.no_sync:
+            publish_to_github_pages(
+                [OUTPUT_HTML, OUTPUT_JSON, STATE_FILE],
+                updated_at=updated_at,
+            )
+        logger.info("進捗PDF・個別発表・手動確認データに変動はありません。最終確認日時のみ更新しました。")
         return
 
     if pdf_changed or args.force:
@@ -1182,8 +1309,16 @@ def main() -> None:
     as_of, as_of_label = extract_pdf_as_of(pdf_bytes)
     pdf_cases = parse_progress_pdf(pdf_bytes, debug=args.debug)
 
-    # 進捗PDFに未反映の農水省個別発表事例をマージ
-    auto_cases = merge_maff_press_cases(pdf_cases, maff_press_urls)
+    # 進捗PDFに未反映の農水省個別発表事例をマージ（取得・解析失敗時は公開を中断）
+    auto_cases, press_parse_incomplete = merge_maff_press_cases(
+        pdf_cases, maff_press_urls, prev_cases=prev_cases
+    )
+    if press_parse_incomplete:
+        logger.warning(
+            "農水省個別発表の解析が不完全なため、既存の公開データ（%d件）を保持して更新を中断します。次回実行時に再試行します。",
+            len(prev_cases),
+        )
+        return
 
     # ローカルの市町村座標CSVから緯度・経度を付与（同一市町村もオフセットなし）
     coords_map = load_municipality_coords(COORDS_CSV)
@@ -1192,20 +1327,38 @@ def main() -> None:
     # 人の確認データ（manual_overrides.json）をマージ（未登録の新規事例は「未確認」）
     cases = apply_manual_overrides(auto_cases, manual_data)
 
-    # PDF・個別発表・手動データ・事例内容すべて変化がなければ出力・通知をスキップ
+    # 登録済み事例数の異常な減少を防止
+    if not args.force and prev_cases and len(cases) < len(prev_cases):
+        logger.warning(
+            "抽出事例数（%d件）が前回（%d件）より減少したため、既存データを保持して更新を中断します。",
+            len(cases),
+            len(prev_cases),
+        )
+        return
+
+    # PDF・個別発表・手動データ・事例内容すべて変化がなければ最終確認日時のみ更新
     if (
         not args.force
         and not pdf_changed
         and not press_changed
         and not manual_changed
         and cases == prev_cases
+        and prev_output.get("meta")
     ):
-        logger.info("進捗PDF・個別発表・手動確認データに変動はありません。処理を終了します。")
+        _refresh_checked_at(
+            prev_output=prev_output,
+            prev_state=prev_state,
+            checked_at=checked_at,
+            updated_at=updated_at,
+            sync_gdrive=not args.no_sync,
+        )
+        if not args.no_sync:
+            publish_to_github_pages(
+                [OUTPUT_HTML, OUTPUT_JSON, STATE_FILE],
+                updated_at=updated_at,
+            )
+        logger.info("進捗PDF・個別発表・手動確認データに変動はありません。最終確認日時のみ更新しました。")
         return
-
-    now_jst = datetime.now(JST)
-    checked_at = now_jst.strftime("%Y-%m-%dT%H:%M+09:00")
-    updated_at = now_jst.isoformat(timespec="seconds")
 
     meta = build_meta(
         as_of=as_of,
@@ -1263,6 +1416,7 @@ def main() -> None:
             "press_sig": press_sig,
             "manual_hash": manual_hash,
             "last_updated": updated_at,
+            "last_checked": checked_at,
         }
     )
 
