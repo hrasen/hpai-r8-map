@@ -111,6 +111,12 @@ PRESS_INDEX_HTML_WITH_8 = """
 </body></html>
 """
 
+PRESS_INDEX_HTML_DROP_8_ADD_9 = """
+<html><body>
+<a href="./syouan/douei/261211.html">青森県における高病原性鳥インフルエンザの疑似患畜の確認（国内9例目）について</a>
+</body></html>
+"""
+
 CASE8_PRESS_HTML = """
 <html><body><div id="main_content">
 令和8年12月10日 農林水産省
@@ -119,6 +125,17 @@ CASE8_PRESS_HTML = """
 飼養状況: 約3万羽 (採卵鶏・ケージ飼い)
 2.経緯
 12月10日 8時00分 遺伝子検査で高病原性鳥インフルエンザの疑似患畜であることを確認しました。
+</div></body></html>
+"""
+
+CASE9_PRESS_HTML = """
+<html><body><div id="main_content">
+令和8年12月11日 農林水産省
+1.農場の概要
+所在地: 青森県青森市
+飼養状況: 約2万羽 (採卵鶏・ケージ飼い)
+2.経緯
+12月11日 8時00分 遺伝子検査で高病原性鳥インフルエンザの疑似患畜であることを確認しました。
 </div></body></html>
 """
 
@@ -233,9 +250,13 @@ def main() -> None:
                 if url == hm.MAFF_PRESS_INDEX_URL:
                     if state["mode"] == "timeout_press_index":
                         raise requests.Timeout("simulated press index timeout")
+                    if state["mode"] == "drop_8_add_9":
+                        return FakeResp(url, text=PRESS_INDEX_HTML_DROP_8_ADD_9)
                     return FakeResp(url, text=PRESS_INDEX_HTML_WITH_8)
                 if url.endswith("261210.html"):
                     return FakeResp(url, text=CASE8_PRESS_HTML)
+                if url.endswith("261211.html"):
+                    return FakeResp(url, text=CASE9_PRESS_HTML)
                 if url.endswith("r8_hpai_kokunai-50.pdf"):
                     return FakeResp(url, content=pdf_v2_bytes)
                 if url.endswith("r8_hpai_kokunai-47.pdf"):
@@ -314,6 +335,20 @@ def main() -> None:
                 assert len(out_recover["cases"]) == 8
                 assert_all_manual_fields(out_recover["cases"], manual_data)
                 print("[PASS] Step 3: press index timeout preserves Case 8 and recovers cleanly")
+
+                # 3b. 件数が同じで番号だけ入れ替わる障害（HTTP 200で8例目欠落＋9例目追加）-> 8例目が消えず保持されること
+                before_swap_json = sha256_file(hm.OUTPUT_JSON)
+                before_swap_html = sha256_file(hm.OUTPUT_HTML)
+                state["mode"] = "drop_8_add_9"
+                hm.main()
+                with open(hm.OUTPUT_JSON, "r", encoding="utf-8") as f:
+                    out_swap = json.load(f)
+                swap_nos = {c["no"] for c in out_swap["cases"]}
+                assert 8 in swap_nos, f"Case 8 disappeared when press index swapped 8->9! got nos={sorted(swap_nos)}"
+                assert sha256_file(hm.OUTPUT_JSON) == before_swap_json, "JSON altered when Case 8 was dropped!"
+                assert sha256_file(hm.OUTPUT_HTML) == before_swap_html, "HTML altered when Case 8 was dropped!"
+                state["mode"] = "v1_with_case8"
+                print("[PASS] Step 3b: same-count case-ID swap (drop 8, add 9) preserves Case 8")
 
                 # 4. 次版PDF（12/11 15:00・8事例・3例目の移動制限解除）-> 古い注記が残らず3例目が解除へ遷移
                 state["mode"] = "v2_next_pdf"

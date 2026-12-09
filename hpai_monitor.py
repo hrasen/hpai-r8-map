@@ -1327,12 +1327,16 @@ def main() -> None:
     # 人の確認データ（manual_overrides.json）をマージ（未登録の新規事例は「未確認」）
     cases = apply_manual_overrides(auto_cases, manual_data)
 
-    # 登録済み事例数の異常な減少を防止
-    if not args.force and prev_cases and len(cases) < len(prev_cases):
+    # 登録済み事例番号の欠落を防止（件数が同じで番号だけ入れ替わるケースも含む）
+    prev_nos = {int(c["no"]) for c in prev_cases if str(c.get("no", "")).isdigit()}
+    new_nos = {int(c["no"]) for c in cases if str(c.get("no", "")).isdigit()}
+    missing_nos = sorted(prev_nos - new_nos)
+    if not args.force and missing_nos:
         logger.warning(
-            "抽出事例数（%d件）が前回（%d件）より減少したため、既存データを保持して更新を中断します。",
-            len(cases),
+            "既出の事例番号 %s が今回の取得結果から欠落したため（前回 %d件 / 今回 %d件）、既存データを保持して更新を中断します。",
+            missing_nos,
             len(prev_cases),
+            len(cases),
         )
         return
 
