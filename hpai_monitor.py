@@ -11,7 +11,7 @@ import shutil
 import smtplib
 import subprocess
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from logging.handlers import TimedRotatingFileHandler
 from urllib.parse import urljoin
@@ -30,13 +30,16 @@ except ImportError:
 # ==========================================
 # 基本設定
 # ==========================================
+JST = timezone(timedelta(hours=9))
 BASE_URL = "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html"
 MAFF_PRESS_INDEX_URL = "https://www.maff.go.jp/j/press/index.html"
 STATE_FILE = "hpai_state.json"
+MANUAL_OVERRIDES_FILE = "manual_overrides.json"
 OUTPUT_JSON = "hpai_r8_data.json"
 COORDS_CSV = "municipalities_coords.csv"
 TEMPLATE_HTML = "map_template.html"
 OUTPUT_HTML = "index.html"
+
 # Google Drive同期フォルダ内の出力先（Windows環境のみ有効。不要なら空文字）
 GDRIVE_HTML_PATH = (
     os.getenv("HPAI_GDRIVE_HTML_PATH", r"G:\マイドライブ\HPAI_Map\index.html")
@@ -51,7 +54,7 @@ GITHUB_PAGES_REPO = (
 )
 LOG_FILE = "hpai_monitor.log"
 LOG_BACKUP_DAYS = 30
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HPAI-Monitor/2.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HPAI-Monitor/3.0)"}
 DASH_CHARS = {"ー", "―", "—", "−", "-", "─", "ｰ"}
 
 # 優先アラート対象（東北6県）
@@ -64,20 +67,8 @@ KNOWN_MAFF_PRESS_URLS: dict[str, str] = {
     "3": "https://www.maff.go.jp/j/press/syouan/douei/261123.html",
     "4": "https://www.maff.go.jp/j/press/syouan/douei/261130.html",
     "5": "https://www.maff.go.jp/j/press/syouan/douei/261201_1.html",
-    "5-関連": "https://www.maff.go.jp/j/press/syouan/douei/261201_1.html",
     "6": "https://www.maff.go.jp/j/press/syouan/douei/261201.html",
     "7": "https://www.maff.go.jp/j/press/syouan/douei/261205.html",
-}
-
-# 都道府県公式の令和8年度 鳥インフルエンザ情報ページURL（殺処分実績・進捗状況の取得元）
-PREF_STATUS_URLS: dict[str, str] = {
-    "京都府": "https://www.pref.kyoto.jp/birdflu/r8birdflu.html",
-    "千葉県": "https://www.pref.chiba.lg.jp/chikusan/toriinfluenza/r8hassei/reiwa8nendotorifulu.html",
-    "愛知県": "https://www.pref.aichi.jp/soshiki/chikusan/chikusan2026-hpai.html",
-    "新潟県": "https://www.pref.niigata.lg.jp/sec/0/2026toriinflu.html",
-    "埼玉県": "https://www.pref.saitama.lg.jp/a0908/2026hpaikennaihassei.html",
-    "宮崎県": "https://www.pref.miyazaki.lg.jp/shigoto/chikusangyo/densenbyo/influenza/r8/20261204203454.html",
-    # 例: "岩手県": "https://www.pref.iwate.jp/sangyoukoyou/nourinsuisan/chikusan/...",
 }
 
 # 通知設定（Gmail認証情報は環境変数またはバッチファイルで設定）
@@ -124,7 +115,7 @@ logger = setup_logger()
 
 
 # ==========================================
-# テキスト正規化・数値抽出ユーティリティ
+# テキスト正規化・数値・日付抽出ユーティリティ
 # ==========================================
 def normalize_text(text: str | None) -> str:
     """全角英数・スペース・改行を正規化して整形する"""
@@ -160,6 +151,67 @@ def parse_location(raw_location: str) -> tuple[str, str]:
     if match:
         return match.group(1), match.group(2)
     return "", raw_location
+
+
+def reiwa_to_iso_date(date_str: str) -> str:
+    """『令和8年 11月12日』を '2026-11-12' に変換する"""
+    s = normalize_text(date_str)
+    m = re.search(r"令和\s*(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日", s)
+    if m:
+        year = 2018 + int(m.group(1))
+        month = int(m.group(2))
+        day = int(m.group(3))
+        return f"{year:04d}-{month:02d}-{day:02d}"
+    m2 = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", s)
+    if m2:
+        return f"{int(m2.group(1)):04d}-{int(m2.group(2)):02d}-{int(m2.group(3)):02d}"
+    return s
+
+
+def parse_farm_type(birds_info: str, location_raw: str) -> str:
+    """『約20万羽 (採卵鶏・ケージ飼い)』等から飼養状況ラベルを生成する"""
+    s = normalize_text(birds_info)
+    m = re.search(r"\((.+)\)", s)
+    detail = m.group(1).strip() if m else ""
+    if detail:
+        if "あひる" in detail or "うずら" in detail or "きじ" in detail or "だちょう" in detail or "エミュー" in detail:
+            return detail.replace("(", "（").replace(")", "）")
+        return f"養鶏場（{detail.replace('(', '（').replace(')', '）')}）"
+    if "養鶏場" in location_raw:
+        return "養鶏場"
+    return "家きん農場"
+
+
+def format_wan_short(n: int | None) -> str:
+    """50000 -> '約5万羽', 3700 -> '約3,700羽', 53000 -> '約5.3万羽'"""
+    if n is None:
+        return "羽数未公表"
+    if n >= 10000:
+        wan = n / 10000
+        if wan.is_integer():
+            return f"約{int(wan)}万羽"
+        return f"約{wan:g}万羽"
+    return f"約{n:,}羽"
+
+
+def extract_pdf_as_of(pdf_bytes: bytes) -> tuple[str | None, str | None]:
+    """進捗PDF本文から基準時（例: 令和8年12月8日15時現在）を抽出する"""
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        full_text = "\n".join(normalize_text(p.extract_text()) for p in pdf.pages)
+    m = re.search(
+        r"令和\s*(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日\s*(\d+)\s*時(?:\s*(\d+)\s*分)?\s*現在",
+        full_text,
+    )
+    if not m:
+        return None, None
+    year = 2018 + int(m.group(1))
+    month = int(m.group(2))
+    day = int(m.group(3))
+    hour = int(m.group(4))
+    minute = int(m.group(5)) if m.group(5) else 0
+    as_of = f"{year:04d}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}+09:00"
+    as_of_label = f"農林水産省 {year}年{month}月{day}日 {hour}:{minute:02d}時点"
+    return as_of, as_of_label
 
 
 # ==========================================
@@ -229,8 +281,10 @@ def detect_column_map(
         "location_start": 1,
         "confirm_date": 3,
         "birds": 4,
-        "culling_start": 6,
-        "culling_end": 7,
+        "epidemic_start": 6,
+        "epidemic_end": 7,
+        "export_lifted": 8,
+        "movement_lifted": 9,
     }
 
     for idx, h_text in enumerate(merged_headers):
@@ -239,9 +293,13 @@ def detect_column_map(
         elif any(k in h_text for k in ["飼養羽数", "殺処分対象", "羽数"]):
             col_map["birds"] = idx
         elif "開始" in h_text:
-            col_map["culling_start"] = idx
+            col_map["epidemic_start"] = idx
         elif "完了" in h_text or "終了" in h_text:
-            col_map["culling_end"] = idx
+            col_map["epidemic_end"] = idx
+        elif "搬出制限" in h_text:
+            col_map["export_lifted"] = idx
+        elif "移動制限" in h_text:
+            col_map["movement_lifted"] = idx
 
     if debug:
         logger.info("=== [DEBUG] 検出したヘッダー列 ===")
@@ -253,8 +311,8 @@ def detect_column_map(
 
 
 def parse_progress_pdf(pdf_bytes: bytes, debug: bool = False) -> list[dict]:
-    """進捗PDFの表を動的マッピングで解析する"""
-    cases = []
+    """進捗PDFの表を動的マッピングで解析し、chibi版互換の事例リストを返す（関連施設は親事例に統合）"""
+    cases: list[dict] = []
     case_counter = 0
     active_col_map: dict[str, int] | None = None
     last_confirm_date = ""
@@ -278,7 +336,7 @@ def parse_progress_pdf(pdf_bytes: bytes, debug: bool = False) -> list[dict]:
                         continue
 
                     row_joined = " ".join(cleaned)
-                    start_idx = active_col_map["culling_start"]
+                    start_idx = active_col_map["epidemic_start"]
                     if (
                         "発生場所" in row_joined
                         or "※1" in row_joined
@@ -302,61 +360,95 @@ def parse_progress_pdf(pdf_bytes: bytes, debug: bool = False) -> list[dict]:
                     location_raw = " ".join(
                         c for c in cleaned[loc_start:date_idx] if not is_empty_or_dash(c)
                     )
-                    confirm_date = safe_get("confirm_date")
+                    confirm_date_raw = safe_get("confirm_date")
                     birds_info = safe_get("birds")
-                    start_str = safe_get("culling_start")
-                    end_str = safe_get("culling_end")
+                    ep_start = safe_get("epidemic_start")
+                    ep_end = safe_get("epidemic_end")
+                    export_lifted = safe_get("export_lifted") or None
+                    movement_lifted = safe_get("movement_lifted") or None
 
                     is_related = "関連施設" in location_raw
                     if is_related:
-                        if not confirm_date:
-                            confirm_date = last_confirm_date
-                        if not start_str:
-                            start_str = last_start_str
+                        if not confirm_date_raw:
+                            confirm_date_raw = last_confirm_date
+                        if not ep_start:
+                            ep_start = last_start_str
                     else:
-                        if confirm_date:
-                            last_confirm_date = confirm_date
-                        if start_str:
-                            last_start_str = start_str
+                        if confirm_date_raw:
+                            last_confirm_date = confirm_date_raw
+                        if ep_start:
+                            last_start_str = ep_start
 
                     pref, city = parse_location(location_raw)
-                    if not pref and not confirm_date:
+                    if not pref and not confirm_date_raw:
                         continue
 
-                    if not is_related:
-                        case_counter += 1
-                        case_no: int | str = case_counter
-                    else:
-                        case_no = f"{case_counter}-関連"
-
                     target_birds_num = parse_bird_count(birds_info)
-                    is_completed = ("完了" in end_str) or bool(
-                        re.search(r"\d+月\d+日", end_str)
+                    is_ep_completed = ("完了" in ep_end) or bool(
+                        re.search(r"\d+月\d+日", ep_end)
                     )
 
+                    if is_related:
+                        # 関連施設は直前の親事例に related_facility として統合（事例数には数えない）
+                        if cases:
+                            parent = cases[-1]
+                            farm_birds = parent.get("culled") or 0
+                            rel_birds = target_birds_num or 0
+                            parent["culled"] = farm_birds + rel_birds
+                            parent["culled_breakdown"] = (
+                                f"{parent['municipality']}の農場 {format_wan_short(farm_birds)}、"
+                                f"{city}の関連施設 {format_wan_short(rel_birds)}"
+                            )
+                            parent["related_facility"] = {
+                                "prefecture": pref,
+                                "municipality": city,
+                                "address": f"{pref}{city}（1施設）",
+                                "flock": rel_birds,
+                                "lat": None,
+                                "lng": None,
+                                "coord_basis": f"{city}役所所在地",
+                                "epidemic_control_start": ep_start or None,
+                                "epidemic_control_end": ep_end or None,
+                                "note": f"{city}の関連施設（{format_wan_short(rel_birds)}）。",
+                            }
+                        continue
+
+                    case_counter += 1
                     cases.append(
                         {
-                            "case_no": case_no,
+                            "no": case_counter,
+                            "confirmed_date": reiwa_to_iso_date(confirm_date_raw),
                             "prefecture": pref,
                             "municipality": city,
-                            "location_raw": location_raw,
-                            "confirm_date": confirm_date,
-                            "target_birds_info": birds_info,
-                            "target_birds_num": target_birds_num,
-                            "culled_birds_num": target_birds_num if is_completed else None,
-                            "progress_rate": 100.0 if is_completed else None,
-                            "status": "殺処分完了" if is_completed else "殺処分中",
-                            "culling_start": start_str,
-                            "culling_end": end_str,
-                            "progress_note": "進捗PDFより確定" if is_completed else "詳細確認中",
+                            "address": f"{pref}{city}",
+                            "farm_type": parse_farm_type(birds_info, location_raw),
+                            "culled": target_birds_num,
+                            "epidemic_control_start": ep_start or None,
+                            "epidemic_control_end": ep_end or None,
+                            "epidemic_control_status": "防疫措置完了" if is_ep_completed else "防疫措置中",
+                            "export_restriction_lifted": export_lifted,
+                            "movement_restriction_lifted": movement_lifted,
+                            "source_origin": "progress_pdf",
+                            "source_url": KNOWN_MAFF_PRESS_URLS.get(str(case_counter), BASE_URL),
+                            "lat": None,
+                            "lng": None,
+                            "coord_basis": f"{city}役所所在地",
                         }
                     )
     return cases
 
 
 # ==========================================
-# 農水省報道発表リンク・都道府県公表（殺処分実績）の取得
+# 農水省報道発表リンク・進捗PDF未反映事例の取得
 # ==========================================
+def fetch_html_soup(url: str) -> tuple[str, BeautifulSoup]:
+    """URLからHTMLを取得して (最終URL, BeautifulSoup) を返す"""
+    r = requests.get(url, headers=HEADERS, timeout=20)
+    r.raise_for_status()
+    r.encoding = r.apparent_encoding
+    return r.url, BeautifulSoup(r.text, "html.parser")
+
+
 def fetch_maff_press_urls() -> dict[str, str]:
     """農林水産省の報道発表一覧から国内各事例の報道発表URLを取得する"""
     urls = dict(KNOWN_MAFF_PRESS_URLS)
@@ -378,7 +470,6 @@ def fetch_maff_press_urls() -> dict[str, str]:
                 case_key = m.group(1)
                 full_url = urljoin(MAFF_PRESS_INDEX_URL, a_tag["href"])
                 urls[case_key] = full_url
-                urls[f"{case_key}-関連"] = full_url
     except Exception as e:
         logger.warning(f"農水省報道発表一覧の取得に失敗: {e}")
     return urls
@@ -386,15 +477,16 @@ def fetch_maff_press_urls() -> dict[str, str]:
 
 def _split_pref_city(addr: str) -> tuple[str, str]:
     """『宮崎県都城市』などの住所文字列から (都道府県, 市区町村) を抽出する"""
-    m = re.search(r"(東京都|北海道|(?:京都|大阪)府|[^\s:：()（）]+?県)([^\s:：()（）]+?[市区町村])", addr)
+    m = re.search(
+        r"(東京都|北海道|(?:京都|大阪)府|[^\s:：()（）]+?県)([^\s:：()（）]+?[市区町村])",
+        addr,
+    )
     if m:
         return m.group(1), m.group(2)
     return "", addr.strip()
 
 
-def parse_maff_press_release(
-    case_num: int, url: str, existing_cases: list[dict]
-) -> list[dict]:
+def parse_maff_press_release(case_num: int, url: str) -> dict | None:
     """農林水産省の個別報道発表HTMLを解析し、進捗PDF未反映の新規事例レコードを生成する"""
     _, soup = fetch_html_soup(url)
     main_el = soup.find(id="main_content") or soup.find("main") or soup.body
@@ -405,7 +497,6 @@ def parse_maff_press_release(
     ]
     full_text = " ".join(raw_lines)
 
-    # 所在地・飼養状況・関連施設を「1.農場の概要」から抽出
     pref = ""
     city = ""
     birds_info = ""
@@ -420,80 +511,65 @@ def parse_maff_press_release(
             related_raw = re.sub(r"^関連施設[:\s]+", "", line).strip()
 
     if not pref:
-        # タイトル・本文からフォールバック抽出
         m_loc = re.search(r"本日、\s*([^\s、の]+?[都道府県][^\s、の]+?[市区町村])", full_text)
         if m_loc:
             pref, city = _split_pref_city(m_loc.group(1))
     if not pref:
         logger.warning(f"農水省個別発表から所在地を抽出できませんでした: {url}")
-        return []
+        return None
 
-    # 発表日・疑似患畜確認日
     m_date = re.search(r"(令和\d+年)\s*(\d+月\d+日)", full_text)
-    confirm_date = f"{m_date.group(1)} {m_date.group(2)}" if m_date else ""
-
-    # 疑似患畜確認時刻（防疫措置開始の目安）
+    confirm_date_raw = f"{m_date.group(1)} {m_date.group(2)}" if m_date else ""
     m_time = re.search(
         r"(\d+月\d+日)(?:\([^)]+\))?\s*(\d+時\d+分)[^。]{0,60}疑似患畜であることを確認",
         full_text,
     )
-    confirm_time = f"{m_time.group(1)} {m_time.group(2)}" if m_time else ""
+    ep_start = f"{m_time.group(1)} {m_time.group(2)}" if m_time else None
 
-    # 同一都道府県内の連番を算出
-    pref_count = sum(
-        1
-        for c in existing_cases
-        if c.get("prefecture") == pref and "関連施設" not in str(c.get("location_raw", ""))
-    )
-    local_no = pref_count + 1
-    location_raw = f"{pref}{local_no} 養鶏場 ({pref}{city})"
     target_birds_num = parse_bird_count(birds_info)
+    rec: dict = {
+        "no": case_num,
+        "confirmed_date": reiwa_to_iso_date(confirm_date_raw),
+        "prefecture": pref,
+        "municipality": city,
+        "address": f"{pref}{city}",
+        "farm_type": parse_farm_type(birds_info, "養鶏場"),
+        "culled": target_birds_num,
+        "epidemic_control_start": ep_start,
+        "epidemic_control_end": None,
+        "epidemic_control_status": "防疫措置中",
+        "export_restriction_lifted": None,
+        "movement_restriction_lifted": None,
+        "source_origin": "press_release",
+        "source_url": url,
+        "lat": None,
+        "lng": None,
+        "coord_basis": f"{city}役所所在地",
+    }
 
-    parsed_cases: list[dict] = [
-        {
-            "case_no": case_num,
-            "prefecture": pref,
-            "municipality": city,
-            "location_raw": location_raw,
-            "confirm_date": confirm_date,
-            "target_birds_info": birds_info,
-            "target_birds_num": target_birds_num,
-            "culled_birds_num": None,
-            "progress_rate": None,
-            "status": "殺処分中",
-            "culling_start": confirm_time,
-            "culling_end": "",
-            "progress_note": "農水省個別発表より先行反映",
-            "maff_press_url": url,
-        }
-    ]
-
-    # 関連施設が記載されている場合も自動抽出
     if related_raw:
         r_pref, r_city = _split_pref_city(related_raw)
         if r_pref and r_city:
-            m_rbirds = re.search(r"(約?[\d,.]+万?羽)", related_raw)
-            r_birds_info = m_rbirds.group(1) if m_rbirds else related_raw
-            parsed_cases.append(
-                {
-                    "case_no": f"{case_num}-関連",
-                    "prefecture": r_pref,
-                    "municipality": r_city,
-                    "location_raw": f"{pref}{local_no} 関連施設 ({r_pref}{r_city})",
-                    "confirm_date": confirm_date,
-                    "target_birds_info": r_birds_info,
-                    "target_birds_num": parse_bird_count(r_birds_info),
-                    "culled_birds_num": None,
-                    "progress_rate": None,
-                    "status": "殺処分中",
-                    "culling_start": confirm_time,
-                    "culling_end": "",
-                    "progress_note": "農水省個別発表より先行反映",
-                    "maff_press_url": url,
-                }
+            r_birds = parse_bird_count(related_raw) or 0
+            farm_birds = target_birds_num or 0
+            rec["culled"] = farm_birds + r_birds
+            rec["culled_breakdown"] = (
+                f"{city}の農場 {format_wan_short(farm_birds)}、"
+                f"{r_city}の関連施設 {format_wan_short(r_birds)}"
             )
-
-    return parsed_cases
+            rec["related_facility"] = {
+                "prefecture": r_pref,
+                "municipality": r_city,
+                "address": f"{r_pref}{r_city}（1施設）",
+                "flock": r_birds,
+                "lat": None,
+                "lng": None,
+                "coord_basis": f"{r_city}役所所在地",
+                "epidemic_control_start": ep_start,
+                "epidemic_control_end": None,
+                "note": f"{r_city}の関連施設（{format_wan_short(r_birds)}）。",
+            }
+    return rec
 
 
 def merge_maff_press_cases(
@@ -501,514 +577,34 @@ def merge_maff_press_cases(
 ) -> list[dict]:
     """進捗PDFにまだ反映されていない農水省個別発表の事例を取り込んで統合する"""
     merged = list(pdf_cases)
-    existing_keys = {str(c.get("case_no")) for c in merged}
+    existing_nos = {int(c["no"]) for c in merged}
 
-    numeric_keys = sorted(
-        (int(k) for k in maff_press_urls if k.isdigit()),
-    )
+    # 既存事例にも最新の報道発表URLを反映
+    for c in merged:
+        key = str(c["no"])
+        if key in maff_press_urls:
+            c["source_url"] = maff_press_urls[key]
+
+    numeric_keys = sorted(int(k) for k in maff_press_urls if k.isdigit())
     for case_num in numeric_keys:
-        key = str(case_num)
-        if key in existing_keys:
+        if case_num in existing_nos:
             continue
-        url = maff_press_urls[key]
+        url = maff_press_urls[str(case_num)]
         try:
             logger.info(f"進捗PDF未反映の農水省個別発表を解析します（国内{case_num}例目）: {url}")
-            new_records = parse_maff_press_release(case_num, url, merged)
-            for rec in new_records:
-                rec_key = str(rec["case_no"])
-                if rec_key not in existing_keys:
-                    merged.append(rec)
-                    existing_keys.add(rec_key)
+            rec = parse_maff_press_release(case_num, url)
+            if rec is not None:
+                merged.append(rec)
+                existing_nos.add(case_num)
         except Exception as e:
             logger.warning(f"農水省個別発表の解析に失敗（国内{case_num}例目 / {url}）: {e}")
 
+    merged.sort(key=lambda x: int(x["no"]))
     return merged
 
 
-def fetch_html_soup(url: str) -> tuple[str, BeautifulSoup]:
-    """URLからHTMLを取得して (最終URL, BeautifulSoup) を返す"""
-    r = requests.get(url, headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    r.encoding = r.apparent_encoding
-    return r.url, BeautifulSoup(r.text, "html.parser")
-
-
-def fetch_pdf_text(url: str) -> str:
-    """PDFをダウンロードして全ページの正規化済みテキストを返す"""
-    r = requests.get(url, headers=HEADERS, timeout=25)
-    r.raise_for_status()
-    with pdfplumber.open(io.BytesIO(r.content)) as pdf:
-        raw = "\n".join(p.extract_text() or "" for p in pdf.pages)
-    return normalize_text(raw)
-
-
-def extract_culling_progress_from_text(
-    text: str, target_birds: int | None
-) -> tuple[int | None, float | None]:
-    """テキスト中から『殺処分羽数』や『進捗率(%)』を正規表現で抽出する"""
-    text = normalize_text(text).replace(",", "")
-    culled = None
-    rate = None
-
-    m_culled = re.search(
-        r"(?:殺処分(?:羽数|数|済)?|累計)[^\d]{0,15}(\d+(?:\.\d+)?)\s*(万)?\s*羽", text
-    )
-    if m_culled:
-        val = float(m_culled.group(1))
-        culled = int(round(val * 10000)) if m_culled.group(2) else int(val)
-
-    m_rate = re.search(r"(?:進捗率?|殺処分率)?[^\d]{0,10}(\d{1,3}(?:\.\d+)?)\s*%", text)
-    if m_rate:
-        rate = float(m_rate.group(1))
-
-    if culled is not None and rate is None and target_birds and target_birds > 0:
-        rate = round(min(100.0, (culled / target_birds) * 100), 1)
-
-    return culled, rate
-
-
-def _extract_local_case_num(location_raw: str) -> int:
-    m = re.search(r"[都道府県](\d+)", location_raw or "")
-    return int(m.group(1)) if m else 1
-
-
-def _parse_kyoto_pref(portal_url: str, case: dict) -> dict | None:
-    final_url, soup = fetch_html_soup(portal_url)
-    report_url = None
-    report_title = ""
-    for a in soup.find_all("a", href=True):
-        t = normalize_text(a.get_text())
-        if "防疫措置状況について" in t and a["href"].lower().endswith(".pdf"):
-            report_url = urljoin(final_url, a["href"])
-            report_title = t
-            break
-
-    if not report_url:
-        return {"pref_press_url": portal_url}
-
-    text = fetch_pdf_text(report_url)
-    m_total = re.search(r"計\s*([\d,]+)\s*羽", text)
-    culled = int(m_total.group(1).replace(",", "")) if m_total else None
-    m_asof = re.search(r"(\d+\s*月\s*\d+\s*日\s*\d+\s*時(?:\s*\d+\s*分)?\s*現在)", text)
-    asof = re.sub(r"\s+", "", m_asof.group(1)) if m_asof else ""
-    is_done = ("殺処分は" in text and "終了" in text) or "100%" in text
-
-    rate = 100.0 if is_done else None
-    if culled is not None and rate is None and case.get("target_birds_num"):
-        rate = round(min(100.0, (culled / case["target_birds_num"]) * 100), 1)
-
-    note = f"京都府公表（{asof}）" if asof else f"京都府公表（{report_title[:24]}）"
-    return {
-        "pref_press_url": report_url,
-        "culled_birds_num": culled,
-        "progress_rate": rate,
-        "status": "殺処分完了" if is_done else "殺処分中",
-        "progress_note": note,
-    }
-
-
-def _parse_chiba_pref(portal_url: str, case: dict) -> dict | None:
-    final_url, soup = fetch_html_soup(portal_url)
-    report_url = None
-    for keyword in ["殺処分終了", "防疫措置状況"]:
-        for a in soup.find_all("a", href=True):
-            t = normalize_text(a.get_text())
-            if keyword in t and "埼玉県" not in t:
-                report_url = urljoin(final_url, a["href"])
-                break
-        if report_url:
-            break
-
-    if not report_url:
-        return {"pref_press_url": portal_url}
-
-    _, rep_soup = fetch_html_soup(report_url)
-    body = rep_soup.find("main") or rep_soup.find(id="tmp_contents") or rep_soup.body
-    text = normalize_text(body.get_text(" ") if body else "")
-
-    m_culled = re.search(r"殺処分羽数\s*([\d,]+)\s*羽", text)
-    culled = int(m_culled.group(1).replace(",", "")) if m_culled else None
-    is_done = "殺処分が終了" in text or "殺処分終了" in text
-    m_end = re.search(r"殺処分終了日時\s*(?:令和\d+年)?\s*(\d+月\d+日\s*\d+時\d+分)", text)
-    end_str = m_end.group(1) if m_end else ""
-
-    rate = 100.0 if is_done else None
-    if culled is not None and rate is None and case.get("target_birds_num"):
-        rate = round(min(100.0, (culled / case["target_birds_num"]) * 100), 1)
-
-    note = f"千葉県公表（{end_str} 殺処分終了）" if end_str else "千葉県公表"
-    result = {
-        "pref_press_url": report_url,
-        "culled_birds_num": culled,
-        "progress_rate": rate,
-        "status": "殺処分完了" if is_done else "殺処分中",
-        "progress_note": note,
-    }
-    if end_str and not case.get("culling_end"):
-        result["culling_end"] = end_str
-    return result
-
-
-def _parse_aichi_pref(portal_url: str, case: dict) -> dict | None:
-    final_url, soup = fetch_html_soup(portal_url)
-    local_num = _extract_local_case_num(case.get("location_raw", ""))
-    tag = f"【{local_num}例目】"
-
-    done_pdf = None
-    cull_done_pdf = None
-    status_pdf = None
-    status_title = ""
-
-    for a in soup.find_all("a", href=True):
-        t = normalize_text(a.get_text())
-        href = a["href"]
-        if not href.lower().endswith(".pdf"):
-            continue
-        full = urljoin(final_url, href)
-        if tag in t and "防疫措置完了" in t:
-            done_pdf = full
-        elif tag in t and "殺処分終了" in t:
-            cull_done_pdf = full
-        elif "防疫措置状況について" in t and status_pdf is None:
-            status_pdf = full
-            status_title = t
-
-    # 1. 防疫措置完了PDFに殺処分羽数（確定値）があれば最優先
-    for candidate_url, kind in [(done_pdf, "防疫措置完了"), (cull_done_pdf, "殺処分終了")]:
-        if not candidate_url:
-            continue
-        text = fetch_pdf_text(candidate_url)
-        m_culled = re.search(r"殺処分羽数(?:\s*\([^)]+\))?\s*([\d,]+)\s*羽", text)
-        if m_culled:
-            culled = int(m_culled.group(1).replace(",", ""))
-            m_dt = re.search(
-                r"(?:防疫措置完了日時|殺処分の終了)\s*(\d+月\d+日(?:\([^)]+\))?\s*(?:午前|午後)?\d+時(?:\d+分)?)",
-                text,
-            )
-            dt_str = m_dt.group(1) if m_dt else ""
-            qual = "確定値" if "確定値" in text else ("速報値" if "速報値" in text else "")
-            note_parts = [p for p in [qual, dt_str, kind] if p]
-            result = {
-                "pref_press_url": candidate_url,
-                "culled_birds_num": culled,
-                "progress_rate": 100.0,
-                "status": "殺処分完了",
-                "progress_note": f"愛知県公表（{' / '.join(note_parts)}）",
-            }
-            if dt_str and not case.get("culling_end"):
-                result["culling_end"] = dt_str
-            return result
-
-    # 2. 進捗報PDF（第N報）から抽出
-    if status_pdf:
-        text = fetch_pdf_text(status_pdf)
-        m_asof = re.search(r"(\d+月\d+日(?:\([^)]+\))?\s*(?:正午|\d+時(?:\d+分)?)現在)", text)
-        asof = m_asof.group(1) if m_asof else status_title
-        # 例数付近から羽数を取得
-        m_sec = re.search(rf"{local_num}例目.{{0,120}}?([\d,]+)\s*羽", text)
-        culled = int(m_sec.group(1).replace(",", "")) if m_sec else None
-        is_done = bool(done_pdf or cull_done_pdf)
-        rate = 100.0 if is_done else None
-        if culled is not None and rate is None and case.get("target_birds_num"):
-            rate = round(min(100.0, (culled / case["target_birds_num"]) * 100), 1)
-        return {
-            "pref_press_url": status_pdf,
-            "culled_birds_num": culled,
-            "progress_rate": rate,
-            "status": "殺処分完了" if is_done else "殺処分中",
-            "progress_note": f"愛知県公表（{asof}）",
-        }
-
-    return {"pref_press_url": portal_url}
-
-
-def _parse_niigata_pref(portal_url: str, case: dict) -> dict | None:
-    final_url, soup = fetch_html_soup(portal_url)
-    report_url = None
-    report_title = ""
-
-    for a in soup.find_all("a", href=True):
-        t = normalize_text(a.get_text())
-        if any(k in t for k in ["防疫措置完了", "殺処分終了", "防疫措置状況について"]):
-            report_url = urljoin(final_url, a["href"])
-            report_title = t
-            break
-
-    if not report_url:
-        return {"pref_press_url": portal_url}
-
-    _, rep_soup = fetch_html_soup(report_url)
-    body = rep_soup.find("main") or rep_soup.find(id="main") or rep_soup.body
-    text = normalize_text(body.get_text(" ") if body else "")
-
-    is_related = "関連施設" in case.get("location_raw", "")
-    is_done = "殺処分終了" in report_title or "防疫措置完了" in report_title or "殺処分が終了" in text
-
-    if is_related:
-        m_row = re.search(r"関連施設[^\d]{0,10}([\d,]+)\s*羽", text)
-        m_tgt = re.search(r"関連施設.{0,40}?対象\s*[:：]\s*(約?[\d,.]+万?羽)", text)
-    else:
-        m_row = re.search(r"発生農場[^\d]{0,10}([\d,]+)\s*羽", text)
-        m_tgt = re.search(r"発生農場.{0,40}?対象\s*[:：]\s*(約?[\d,.]+万?羽)", text)
-
-    culled = int(m_row.group(1).replace(",", "")) if m_row else None
-    target_num = (
-        parse_bird_count(m_tgt.group(1)) if m_tgt else case.get("target_birds_num")
-    )
-
-    m_asof = re.search(r"(\d+月\d+日(?:\([^)]+\))?\s*\d+時(?:\d+分)?現在)", text)
-    asof = m_asof.group(1) if m_asof else ""
-    m_rep = re.search(r"(第\d+報)", report_title)
-    rep_no = m_rep.group(1) if m_rep else ""
-
-    rate = 100.0 if is_done else None
-    if culled is not None and rate is None and target_num and target_num > 0:
-        rate = round(min(100.0, (culled / target_num) * 100), 1)
-
-    note_parts = [p for p in [rep_no, asof] if p]
-    result = {
-        "pref_press_url": report_url,
-        "culled_birds_num": culled,
-        "progress_rate": rate,
-        "status": "殺処分完了" if is_done else "殺処分中",
-        "progress_note": f"新潟県公表（{'・'.join(note_parts)}）" if note_parts else "新潟県公表",
-    }
-    if target_num:
-        result["target_birds_num"] = target_num
-    return result
-
-
-def _parse_saitama_pref(portal_url: str, case: dict) -> dict | None:
-    final_url, soup = fetch_html_soup(portal_url)
-    report_url = None
-    report_title = ""
-
-    # 過去の令和4/5年度リンク（サイドバー等）を避け、令和8年/2026年の完了・進捗リンクを優先
-    # ※埼玉県ページで「防疫処置」と表記ゆれするケースにも対応
-    priority_keywords = [
-        "防疫措置の完了",
-        "防疫処置の完了",
-        "殺処分の完了",
-        "殺処分終了",
-        "進捗状況",
-    ]
-    main_el = soup.find(id="tmp_contents") or soup.find("main") or soup
-    candidates = main_el.find_all("a", href=True)
-    for kw in priority_keywords:
-        for a in candidates:
-            t = normalize_text(a.get_text())
-            href = a["href"]
-            if not ("2026" in href or "令和8年" in t):
-                continue
-            if kw in t:
-                report_url = urljoin(final_url, href)
-                report_title = t
-                break
-        if report_url:
-            break
-
-    if not report_url:
-        return {"pref_press_url": portal_url}
-
-    _, rep_soup = fetch_html_soup(report_url)
-    body = rep_soup.find("main") or rep_soup.find(id="tmp_contents") or rep_soup.body
-    text = normalize_text(body.get_text(" ") if body else "")
-
-    is_done = any(
-        k in report_title or k in text
-        for k in ["防疫措置の完了", "防疫処置の完了", "殺処分の完了", "殺処分の終了", "殺処分終了", "殺処分が完了", "防疫措置が完了"]
-    )
-    culled = None
-    rate = None
-    target_num = case.get("target_birds_num")
-
-    # 完了ページ（殺処分羽数 17,504羽）または進捗テーブルを解析
-    m_done_culled = re.search(r"殺処分羽数\s*([\d,]+)\s*羽", text)
-    m_tbl = re.search(
-        r"\d+月\d+日(?:\([^)]+\))?\s+約?([\d,]+)\s+([\d,]+)\s+(\d{1,3}(?:\.\d+)?)\s*%",
-        text,
-    )
-    if m_done_culled:
-        culled = int(m_done_culled.group(1).replace(",", ""))
-    elif m_tbl:
-        target_num = int(m_tbl.group(1).replace(",", ""))
-        culled = int(m_tbl.group(2).replace(",", ""))
-        rate = float(m_tbl.group(3))
-    else:
-        culled, rate = extract_culling_progress_from_text(text, target_num)
-
-    if is_done:
-        rate = 100.0
-
-    m_comp_dt = re.search(
-        r"(?:防疫措置完了日時|殺処分完了日時|完了日時)\s*(\d+月\d+日(?:\([^)]+\))?\s*\d+時\d+分)",
-        text,
-    )
-    comp_dt = m_comp_dt.group(1) if m_comp_dt else ""
-    m_date = re.search(r"(\d+月\d+日)(?:\([^)]+\))?\s+約?[\d,]+", text)
-    m_time = re.search(r"(\d+時\d+分現在)", text)
-    asof = " ".join(p for p in [m_date.group(1) if m_date else "", m_time.group(1) if m_time else ""] if p)
-
-    if is_done and comp_dt:
-        done_label = "防疫措置完了" if ("防疫措置" in report_title or "防疫処置" in report_title) else "殺処分完了"
-        note = f"埼玉県公表（{comp_dt} {done_label}）"
-    elif asof:
-        note = f"埼玉県公表（{asof}）"
-    else:
-        note = "埼玉県公表"
-
-    result = {
-        "pref_press_url": report_url,
-        "culled_birds_num": culled,
-        "progress_rate": rate,
-        "status": "殺処分完了" if is_done else "殺処分中",
-        "progress_note": note,
-    }
-    if comp_dt and not case.get("culling_end"):
-        result["culling_end"] = comp_dt
-    if target_num:
-        result["target_birds_num"] = target_num
-    return result
-
-
-def _parse_miyazaki_pref(portal_url: str, case: dict) -> dict | None:
-    final_url, soup = fetch_html_soup(portal_url)
-    body = soup.find(id="tmp_contents") or soup.find("main") or soup.body
-    raw_text = body.get_text(" ") if body else ""
-    # 宮崎県ページは改行で単語が分断されることがあるため空白除去版も併用
-    compact = re.sub(r"\s+", "", normalize_text(raw_text))
-
-    # 最新プレスリリースPDFがあれば直リンクとして取得
-    report_url = final_url
-    rep_no = ""
-    for a in (body.find_all("a", href=True) if body else []):
-        t = normalize_text(a.get_text())
-        if "プレスリリース" in t and a["href"].lower().endswith(".pdf"):
-            report_url = urljoin(final_url, a["href"])
-            m_rep = re.search(r"(第\d+報)", t)
-            rep_no = m_rep.group(1) if m_rep else ""
-            break
-
-    is_done = ("防疫措置完了" in compact) or ("殺処分完了" in compact) or ("防疫措置が" in compact and "完了しました" in compact)
-
-    m_birds = re.search(r"飼養羽数(約?[\d,.]+万?羽)", compact)
-    target_num = parse_bird_count(m_birds.group(1)) if m_birds else case.get("target_birds_num")
-    culled = target_num if is_done else None
-
-    m_start = re.search(r"(\d+月\d+日(?:午前|午後)?\d+時(?:\d+分)?)防疫措置開始", compact)
-    m_cull_end = re.search(r"(\d+月\d+日(?:午前|午後)?\d+時(?:\d+分)?)殺処分完了", compact)
-    m_all_end = re.search(r"(\d+月\d+日(?:午前|午後)?\d+時(?:\d+分)?)防疫措置完了", compact)
-
-    end_dt = (m_all_end.group(1) if m_all_end else (m_cull_end.group(1) if m_cull_end else ""))
-    done_label = "防疫措置完了" if m_all_end else ("殺処分完了" if m_cull_end else "")
-    note_parts = [p for p in [rep_no, f"{end_dt} {done_label}".strip()] if p]
-
-    result = {
-        "pref_press_url": report_url,
-        "culled_birds_num": culled,
-        "progress_rate": 100.0 if is_done else None,
-        "status": "殺処分完了" if is_done else "殺処分中",
-        "progress_note": f"宮崎県公表（{'・'.join(note_parts)}）" if note_parts else "宮崎県公表",
-    }
-    if m_start and not case.get("culling_start"):
-        result["culling_start"] = m_start.group(1)
-    if end_dt and not case.get("culling_end"):
-        result["culling_end"] = end_dt
-    if target_num:
-        result["target_birds_num"] = target_num
-    return result
-
-
-PREF_PARSERS = {
-    "京都府": _parse_kyoto_pref,
-    "千葉県": _parse_chiba_pref,
-    "愛知県": _parse_aichi_pref,
-    "新潟県": _parse_niigata_pref,
-    "埼玉県": _parse_saitama_pref,
-    "宮崎県": _parse_miyazaki_pref,
-}
-
-
-def enrich_with_progress_details(
-    cases: list[dict], press_links: list[dict], maff_press_urls: dict[str, str]
-) -> None:
-    """全事例に農水省報道発表リンクと都道府県公表（殺処分実績）リンク・進捗を反映する"""
-    for case in cases:
-        case_key = str(case.get("case_no"))
-        pref = case.get("prefecture", "")
-        city = case.get("municipality", "")
-        target_birds = case.get("target_birds_num")
-
-        # 農林水産省 報道発表リンク
-        case["maff_press_url"] = maff_press_urls.get(case_key) or BASE_URL
-
-        # 都道府県ポータルURL
-        portal_url = PREF_STATUS_URLS.get(pref, "")
-        case["pref_portal_url"] = portal_url
-        case["pref_press_url"] = portal_url
-
-        # 1. 都道府県公表データ（殺処分実績・進捗）を取得して反映
-        if portal_url:
-            try:
-                parser_fn = PREF_PARSERS.get(pref)
-                if parser_fn:
-                    info = parser_fn(portal_url, case)
-                else:
-                    _, soup = fetch_html_soup(portal_url)
-                    page_text = soup.get_text(" ")
-                    culled, rate = extract_culling_progress_from_text(page_text, target_birds)
-                    info = {
-                        "pref_press_url": portal_url,
-                        "culled_birds_num": culled,
-                        "progress_rate": rate,
-                        "progress_note": f"{pref}公式ページより取得" if (culled is not None or rate is not None) else case.get("progress_note"),
-                    }
-
-                if info:
-                    was_done = case.get("status") == "殺処分完了"
-                    if info.get("pref_press_url"):
-                        case["pref_press_url"] = info["pref_press_url"]
-                    if info.get("target_birds_num"):
-                        case["target_birds_num"] = info["target_birds_num"]
-                    if info.get("culling_start") and not case.get("culling_start"):
-                        case["culling_start"] = info["culling_start"]
-                    if info.get("culling_end"):
-                        case["culling_end"] = info["culling_end"]
-                    # すでに完了済みの事例を古い途中報で「殺処分中」へ巻き戻さない
-                    if was_done and info.get("status") == "殺処分中":
-                        if info.get("progress_note") and not case.get("progress_note"):
-                            case["progress_note"] = info["progress_note"]
-                    else:
-                        if info.get("culled_birds_num") is not None:
-                            case["culled_birds_num"] = info["culled_birds_num"]
-                        if info.get("progress_rate") is not None:
-                            case["progress_rate"] = info["progress_rate"]
-                        if info.get("status"):
-                            case["status"] = info["status"]
-                        if info.get("progress_note"):
-                            case["progress_note"] = info["progress_note"]
-                    continue
-            except Exception as e:
-                logger.warning(f"{pref}公表データの取得に失敗: {e}")
-
-        # 2. 未完了かつ県公表データが取得できなかった場合は農水省個別PDFを確認
-        if case["status"] != "殺処分完了":
-            for link in press_links:
-                if pref and pref in link["text"] and (not city or city in link["text"]):
-                    try:
-                        full_text = fetch_pdf_text(link["url"])
-                        culled, rate = extract_culling_progress_from_text(full_text, target_birds)
-                        if culled is not None or rate is not None:
-                            case["culled_birds_num"] = culled
-                            case["progress_rate"] = rate
-                            case["progress_note"] = f"農水省個別PDFより補完 ({link['url']})"
-                            break
-                    except Exception as e:
-                        logger.warning(f"個別PDFの解析に失敗 ({link['url']}): {e}")
-
-
 # ==========================================
-# 市町村座標CSV読み込み・座標付与
+# 市町村座標CSV読み込み・座標付与（オフセットなし）
 # ==========================================
 def load_municipality_coords(csv_path: str) -> dict[tuple[str, str], tuple[float, float]]:
     """ローカルの市町村座標CSVを読み込み、(都道府県, 市町村) -> (lat, lng) の辞書を返す"""
@@ -1031,7 +627,6 @@ def load_municipality_coords(csv_path: str) -> dict[tuple[str, str], tuple[float
             lng_str = normalize_text(
                 row.get("lng") or row.get("lon") or row.get("longitude") or row.get("経度")
             )
-
             if not (pref and city and lat_str and lng_str):
                 continue
             try:
@@ -1047,47 +642,199 @@ def load_municipality_coords(csv_path: str) -> dict[tuple[str, str], tuple[float
     return coords
 
 
+def _lookup_coord(
+    coords_map: dict[tuple[str, str], tuple[float, float]], pref: str, city: str
+) -> tuple[float, float] | None:
+    pref = normalize_text(pref)
+    city = normalize_text(city)
+    city_no_gun = re.sub(r"^.+?郡", "", city)
+    coord = coords_map.get((pref, city)) or coords_map.get((pref, city_no_gun))
+    if not coord and "市" in city:
+        city_only = city.split("市")[0] + "市"
+        coord = coords_map.get((pref, city_only))
+    return coord
+
+
 def attach_coordinates(
     cases: list[dict], coords_map: dict[tuple[str, str], tuple[float, float]]
 ) -> None:
-    """各事例に正確な緯度・経度（lat, lng）を付与する（同一市町村の重複時は微小オフセット）"""
-    used_count: dict[tuple[str, str], int] = {}
-
+    """各事例と関連施設に市町村役場の緯度・経度を付与する（同一市町村でもオフセットせず候補ポップアップで選択）"""
     for case in cases:
-        pref = normalize_text(case.get("prefecture"))
-        city = normalize_text(case.get("municipality"))
-        city_no_gun = re.sub(r"^.+?郡", "", city)
-
-        coord = coords_map.get((pref, city)) or coords_map.get((pref, city_no_gun))
-
-        if not coord and "市" in city:
-            city_only = city.split("市")[0] + "市"
-            coord = coords_map.get((pref, city_only))
-
+        coord = _lookup_coord(coords_map, case.get("prefecture", ""), case.get("municipality", ""))
         if coord:
-            key = (pref, city)
-            count = used_count.get(key, 0)
-            used_count[key] = count + 1
-
-            offset = count * 0.015
-            case["lat"] = round(coord[0] + offset, 6)
-            case["lng"] = round(coord[1] + offset, 6)
+            case["lat"] = round(coord[0], 6)
+            case["lng"] = round(coord[1], 6)
         else:
             case["lat"] = None
             case["lng"] = None
-            if pref or city:
-                logger.warning(f"座標未一致: {pref} {city}")
+            if case.get("prefecture") or case.get("municipality"):
+                logger.warning(f"座標未一致: {case.get('prefecture')} {case.get('municipality')}")
+
+        rel = case.get("related_facility")
+        if isinstance(rel, dict):
+            r_coord = _lookup_coord(
+                coords_map,
+                rel.get("prefecture") or case.get("prefecture", ""),
+                rel.get("municipality", ""),
+            )
+            if r_coord:
+                rel["lat"] = round(r_coord[0], 6)
+                rel["lng"] = round(r_coord[1], 6)
 
 
 # ==========================================
-# 単一HTML生成
+# 人の確認値（manual_overrides.json）読み込み・マージ
+# ==========================================
+def load_manual_overrides(path: str = MANUAL_OVERRIDES_FILE) -> tuple[dict, str]:
+    """manual_overrides.json を読み取り専用で読み込み、(データ辞書, SHA256ハッシュ) を返す"""
+    if not os.path.exists(path):
+        return {"meta_overrides": {}, "cases": {}}, ""
+    with open(path, "rb") as f:
+        raw = f.read()
+    digest = hashlib.sha256(raw).hexdigest()
+    data = json.loads(raw.decode("utf-8"))
+    return data, digest
+
+
+def apply_manual_overrides(cases: list[dict], manual_data: dict) -> list[dict]:
+    """自動取得データに人の確認値（府県公表実績・告示・亜型・注記等）をマージする。
+    manual_overrides.json にない新規事例は府県公表値を「未確認」とする。
+    """
+    manual_cases = manual_data.get("cases", {})
+    merged_list: list[dict] = []
+
+    for case in cases:
+        key = str(case["no"])
+        ov = manual_cases.get(key)
+        c = dict(case)
+
+        if ov:
+            c["verification_status"] = "確認済み"
+            # 自動取得の防疫措置日時・対象羽数は農水省全国集計を正としつつ、
+            # 人が確認した府県公表値・告示・亜型・詳細座標・注記を上乗せする
+            for field in (
+                "lat",
+                "lng",
+                "coord_basis",
+                "farm_type",
+                "culled_breakdown",
+                "subtype",
+                "subtype_source",
+                "culled_actual",
+                "culled_actual_status",
+                "culled_actual_note",
+                "culled_actual_breakdown",
+                "culled_actual_source",
+                "culling_start",
+                "culling_end",
+                "restriction_zone_status",
+                "restriction_zone_note",
+                "restriction_zone_source",
+                "pref_portal_url",
+                "source_url",
+                "note",
+            ):
+                if field in ov:
+                    c[field] = ov[field]
+
+            # 関連施設の人の確認値をマージ（自動取得の防疫措置日時は維持）
+            if isinstance(ov.get("related_facility"), dict):
+                base_rel = dict(c.get("related_facility") or {})
+                base_rel.update(ov["related_facility"])
+                c["related_facility"] = base_rel
+        else:
+            # 新規自動取得事例: 府県公表から人が確認すべき値は「未確認」と明示し、推測値を入れない
+            c["verification_status"] = "未確認"
+            c["subtype"] = "未確認"
+            c["subtype_source"] = None
+            c["culled_actual"] = None
+            c["culled_actual_status"] = "未確認"
+            c["culled_actual_note"] = "未確認"
+            c["culled_actual_source"] = None
+            c["culling_start"] = None
+            c["culling_end"] = None
+            c["restriction_zone_status"] = "未確認"
+            c["restriction_zone_note"] = "未確認（農水省初報・県告示の人の確認待ち）"
+            c["restriction_zone_source"] = None
+            c["pref_portal_url"] = None
+            c["note"] = (
+                f"令和8年シーズン国内{c['no']}例目（自動取得）。"
+                f"府県公表の殺処分実績・殺処分日時・制限区域告示・亜型は未確認。"
+            )
+
+        # 農水省全国集計の制限区域解除が自動で更新された場合のフォールバック整合
+        if not ov and c.get("movement_restriction_lifted"):
+            c["restriction_zone_status"] = "解除"
+            c["restriction_zone_note"] = f"移動制限区域 {c['movement_restriction_lifted']} 解除（農水省全国集計）"
+        elif not ov and c.get("export_restriction_lifted"):
+            c["restriction_zone_status"] = "一部解除"
+            c["restriction_zone_note"] = f"搬出制限区域 {c['export_restriction_lifted']} 解除（農水省全国集計）"
+
+        # 不要な内部キーは残さない
+        c.pop("source_origin", None)
+        if isinstance(c.get("related_facility"), dict):
+            c["related_facility"].pop("prefecture", None)
+            c["related_facility"].pop("municipality", None)
+
+        merged_list.append(c)
+
+    return merged_list
+
+
+def build_meta(
+    as_of: str | None,
+    as_of_label: str | None,
+    checked_at: str,
+    pdf_cases: list[dict],
+    all_cases: list[dict],
+    pdf_url: str,
+    manual_data: dict,
+) -> dict:
+    """画面ヘッダー・埋め込み用の META オブジェクトを構築する"""
+    pdf_max_no = max((int(c["no"]) for c in pdf_cases), default=0)
+    all_max_no = max((int(c["no"]) for c in all_cases), default=0)
+    meta_ov = manual_data.get("meta_overrides", {})
+
+    # PDF基準時の短縮表記（例: 12/8 15:00時点）
+    short_as_of = ""
+    if as_of:
+        m = re.match(r"\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})", as_of)
+        if m:
+            short_as_of = f"{int(m.group(1))}/{int(m.group(2))} {int(m.group(3))}:{m.group(4)}時点"
+
+    if all_max_no > pdf_max_no:
+        latest_press = next((c for c in reversed(all_cases) if int(c["no"]) == all_max_no), None)
+        press_date = latest_press["confirmed_date"][5:].replace("-", "/") if latest_press and latest_press.get("confirmed_date") else ""
+        press_date = re.sub(r"\b0(\d)", r"\1", press_date)
+        coverage_note = (
+            f"全国集計（{short_as_of or '最新'}）に{pdf_max_no}例目まで反映、"
+            f"個別発表（{press_date}・国内{all_max_no}例目）まで反映"
+        )
+    elif meta_ov.get("coverage_note"):
+        coverage_note = meta_ov["coverage_note"]
+    else:
+        coverage_note = f"全国集計（{short_as_of or '最新'}）に全{len(all_cases)}事例を反映"
+
+    return {
+        "as_of": as_of or checked_at,
+        "as_of_label": as_of_label or "農林水産省 最新公表",
+        "checked_at": checked_at,
+        "coverage_note": coverage_note,
+        "source_page": BASE_URL,
+        "source_pdf": pdf_url,
+    }
+
+
+# ==========================================
+# 単一HTML生成（chibi版と同じ DATA_START / META_START 埋め込み）
 # ==========================================
 def build_standalone_html(
     output_data: dict,
     template_path: str = TEMPLATE_HTML,
     output_path: str = OUTPUT_HTML,
+    sync_gdrive: bool = True,
 ) -> None:
-    """テンプレートHTMLにJSONデータを直接埋め込み、単一HTMLを出力する"""
+    """テンプレートHTMLの /* DATA_START */../* DATA_END */ と /* META_START */../* META_END */ に埋め込む"""
     if not os.path.exists(template_path):
         logger.warning(f"HTMLテンプレートが見つかりません: {template_path}")
         return
@@ -1095,13 +842,26 @@ def build_standalone_html(
     with open(template_path, "r", encoding="utf-8") as f:
         html_content = f.read()
 
-    placeholder = "/*__HPAI_DATA__*/ null"
-    if placeholder not in html_content:
-        logger.warning(f"テンプレート内にプレースホルダ '{placeholder}' が見つかりません。")
+    data_json = json.dumps(output_data["cases"], ensure_ascii=False, indent=2).replace("</", "<\\/")
+    meta_json = json.dumps(output_data["meta"], ensure_ascii=False, indent=2).replace("</", "<\\/")
+
+    data_pattern = re.compile(r"/\*\s*DATA_START\s*\*/[\s\S]*?/\*\s*DATA_END\s*\*/")
+    meta_pattern = re.compile(r"/\*\s*META_START\s*\*/[\s\S]*?/\*\s*META_END\s*\*/")
+
+    if not data_pattern.search(html_content) or not meta_pattern.search(html_content):
+        logger.warning("テンプレート内に /* DATA_START */../* DATA_END */ または /* META_START */../* META_END */ が見つかりません。")
         return
 
-    json_str = json.dumps(output_data, ensure_ascii=False).replace("</", "<\\/")
-    final_html = html_content.replace(placeholder, json_str, 1)
+    final_html = data_pattern.sub(
+        lambda _: f"/* DATA_START */\nconst DATA = {data_json};\n/* DATA_END */",
+        html_content,
+        count=1,
+    )
+    final_html = meta_pattern.sub(
+        lambda _: f"/* META_START */\nconst META = {meta_json};\n/* META_END */",
+        final_html,
+        count=1,
+    )
 
     parent_dir = os.path.dirname(output_path)
     if parent_dir:
@@ -1112,7 +872,7 @@ def build_standalone_html(
 
     logger.info(f"単一HTML出力完了: {output_path}")
 
-    if GDRIVE_HTML_PATH:
+    if sync_gdrive and GDRIVE_HTML_PATH:
         try:
             os.makedirs(os.path.dirname(GDRIVE_HTML_PATH), exist_ok=True)
             shutil.copy2(output_path, GDRIVE_HTML_PATH)
@@ -1205,7 +965,7 @@ def publish_to_github_pages(
             method="POST",
             payload={"base_tree": base_tree_sha, "tree": tree_entries},
         )
-        msg_ts = updated_at.replace("T", " ") if updated_at else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        msg_ts = updated_at.replace("T", " ") if updated_at else datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
         new_commit = _gh_api_json(
             gh_bin,
             f"repos/{repo}/git/commits",
@@ -1243,15 +1003,14 @@ def load_previous_cases(json_path: str = OUTPUT_JSON) -> list[dict]:
 
 def summarize_changes(old_cases: list[dict], new_cases: list[dict]) -> tuple[list[str], bool]:
     """前回データと比較し、(変更サマリーリスト, 東北での新規発生フラグ) を返す"""
-    old_map = {str(c.get("case_no")): c for c in old_cases}
+    old_map = {str(c.get("no", c.get("case_no"))): c for c in old_cases}
     changes = []
     has_priority_new = False
 
     for c in new_cases:
-        key = str(c.get("case_no"))
+        key = str(c["no"])
         pref = c.get("prefecture", "")
-        city = c.get("municipality", "")
-        loc = f"{pref}{city}"
+        loc = c.get("address") or f"{pref}{c.get('municipality', '')}"
 
         if key not in old_map:
             if pref in PRIORITY_PREFS:
@@ -1260,22 +1019,25 @@ def summarize_changes(old_cases: list[dict], new_cases: list[dict]) -> tuple[lis
             else:
                 prefix = "【新規発生】"
             changes.append(
-                f"{prefix}第{key}例目 {loc}（{c.get('target_birds_info', '羽数確認中')}）"
+                f"{prefix}国内{key}例目 {loc}（対象 {format_wan_short(c.get('culled'))}・府県公表未確認）"
             )
         else:
             prev = old_map[key]
             if (
-                prev.get("status") != c.get("status")
-                or prev.get("progress_rate") != c.get("progress_rate")
-                or prev.get("culled_birds_num") != c.get("culled_birds_num")
+                prev.get("epidemic_control_status") != c.get("epidemic_control_status")
+                or prev.get("epidemic_control_end") != c.get("epidemic_control_end")
             ):
-                rate_str = (
-                    f"{c['progress_rate']:.1f}%"
-                    if isinstance(c.get("progress_rate"), (int, float))
-                    else "確認中"
-                )
                 changes.append(
-                    f"【進捗更新】第{key}例目 {loc}：{c.get('status')}（{rate_str}）"
+                    f"【防疫措置更新】国内{key}例目 {loc}：{c.get('epidemic_control_status')}"
+                    + (f"（{c['epidemic_control_end']}）" if c.get("epidemic_control_end") else "")
+                )
+            elif prev.get("culled_actual") != c.get("culled_actual"):
+                changes.append(
+                    f"【殺処分実績更新】国内{key}例目 {loc}：{c.get('culled_actual')}羽"
+                )
+            elif prev.get("subtype") != c.get("subtype"):
+                changes.append(
+                    f"【亜型更新】国内{key}例目 {loc}：{c.get('subtype')}"
                 )
     return changes, has_priority_new
 
@@ -1356,10 +1118,15 @@ def main() -> None:
     parser.add_argument(
         "--force", action="store_true", help="前回と変更がなくても強制的に再解析する"
     )
+    parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Google Drive同期とGitHub Pages自動pushをスキップする（ローカル検証用）",
+    )
     args = parser.parse_args()
 
     logger.info("監視チェック開始")
-    pdf_url, press_links = fetch_page_links()
+    pdf_url, _ = fetch_page_links()
     if not pdf_url:
         logger.warning("進捗状況PDFのリンクが見つかりませんでした。")
         return
@@ -1371,7 +1138,10 @@ def main() -> None:
 
     prev_state = load_previous_state()
     prev_cases = load_previous_cases(OUTPUT_JSON)
-    prev_case_keys = {str(c.get("case_no")) for c in prev_cases}
+    prev_case_keys = {str(c.get("no", c.get("case_no"))) for c in prev_cases}
+
+    # 人の確認データ（読み取り専用）とハッシュを読み込む
+    manual_data, manual_hash = load_manual_overrides(MANUAL_OVERRIDES_FILE)
 
     # 農水省の個別報道発表一覧も毎回チェック（進捗PDF未更新の新規事例を即時検知）
     maff_press_urls = fetch_maff_press_urls()
@@ -1381,47 +1151,75 @@ def main() -> None:
 
     pdf_changed = prev_state.get("pdf_hash") != pdf_hash
     press_changed = prev_state.get("press_sig") != press_sig
+    manual_changed = prev_state.get("manual_hash") != manual_hash
     has_missing_press = any(
         k.isdigit() and k not in prev_case_keys for k in maff_press_urls
     )
-    has_active_cases = any(c.get("status") != "殺処分完了" for c in prev_cases)
+    has_active_cases = any(
+        c.get("epidemic_control_status") != "防疫措置完了" for c in prev_cases
+    )
 
     if (
         not args.force
         and not pdf_changed
         and not press_changed
+        and not manual_changed
         and not has_missing_press
         and not has_active_cases
     ):
-        logger.info("進捗PDF・個別発表・県公表進捗に変動はありません。処理を終了します。")
+        logger.info("進捗PDF・個別発表・手動確認データに変動はありません。処理を終了します。")
         return
 
     if pdf_changed or args.force:
         logger.info(f"PDFを解析します: {pdf_url}")
+    elif manual_changed:
+        logger.info("手動確認データ（manual_overrides.json）の更新を検知しました。")
     elif press_changed or has_missing_press:
         logger.info("農水省の個別報道発表に更新を検知しました。")
     else:
-        logger.info("殺処分中事例の都道府県公表進捗を確認します。")
+        logger.info("防疫措置中の事例について最新状況を確認します。")
 
-    cases = parse_progress_pdf(pdf_bytes, debug=args.debug)
+    as_of, as_of_label = extract_pdf_as_of(pdf_bytes)
+    pdf_cases = parse_progress_pdf(pdf_bytes, debug=args.debug)
 
     # 進捗PDFに未反映の農水省個別発表事例をマージ
-    cases = merge_maff_press_cases(cases, maff_press_urls)
+    auto_cases = merge_maff_press_cases(pdf_cases, maff_press_urls)
 
-    # 農水省報道発表リンク＆都道府県公表データ（殺処分実績・進捗）を反映
-    enrich_with_progress_details(cases, press_links, maff_press_urls)
-
-    # ローカルの市町村座標CSVから緯度・経度を付与
+    # ローカルの市町村座標CSVから緯度・経度を付与（同一市町村もオフセットなし）
     coords_map = load_municipality_coords(COORDS_CSV)
-    attach_coordinates(cases, coords_map)
+    attach_coordinates(auto_cases, coords_map)
 
-    # PDF・個別発表・事例内容すべて変化がなければ出力・通知をスキップ
-    if not args.force and not pdf_changed and not press_changed and cases == prev_cases:
-        logger.info("進捗PDF・個別発表・県公表進捗に変動はありません。処理を終了します。")
+    # 人の確認データ（manual_overrides.json）をマージ（未登録の新規事例は「未確認」）
+    cases = apply_manual_overrides(auto_cases, manual_data)
+
+    # PDF・個別発表・手動データ・事例内容すべて変化がなければ出力・通知をスキップ
+    if (
+        not args.force
+        and not pdf_changed
+        and not press_changed
+        and not manual_changed
+        and cases == prev_cases
+    ):
+        logger.info("進捗PDF・個別発表・手動確認データに変動はありません。処理を終了します。")
         return
 
+    now_jst = datetime.now(JST)
+    checked_at = now_jst.strftime("%Y-%m-%dT%H:%M+09:00")
+    updated_at = now_jst.isoformat(timespec="seconds")
+
+    meta = build_meta(
+        as_of=as_of,
+        as_of_label=as_of_label,
+        checked_at=checked_at,
+        pdf_cases=pdf_cases,
+        all_cases=cases,
+        pdf_url=pdf_url,
+        manual_data=manual_data,
+    )
+
     output_data = {
-        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "meta": meta,
+        "updated_at": updated_at,
         "source_page": BASE_URL,
         "source_pdf": pdf_url,
         "total_records": len(cases),
@@ -1432,7 +1230,7 @@ def main() -> None:
         json.dump(output_data, f, ensure_ascii=False, indent=2)
 
     # 最新データを埋め込んだ単一HTML（index.html）を生成
-    build_standalone_html(output_data)
+    build_standalone_html(output_data, sync_gdrive=not args.no_sync)
 
     # 差分を抽出してデスクトップ通知・Gmail送信
     changes, has_priority_new = summarize_changes(prev_cases, cases)
@@ -1450,26 +1248,30 @@ def main() -> None:
         body = (
             f"農林水産省の令和8年度 高病原性鳥インフルエンザ情報に更新がありました。\n\n"
             f"{summary_text}\n\n"
-            f"更新日時: {output_data['updated_at']}\n"
+            f"データ時点: {meta['as_of_label']}\n"
+            f"最終確認: {checked_at}\n"
             f"出典PDF: {pdf_url}\n"
         )
-        send_desktop_notification(notify_title, summary_text, is_priority=has_priority_new)
-        send_gmail_alert(mail_subject, body, is_priority=has_priority_new)
+        if not args.no_sync:
+            send_desktop_notification(notify_title, summary_text, is_priority=has_priority_new)
+            send_gmail_alert(mail_subject, body, is_priority=has_priority_new)
 
     save_state(
         {
             "pdf_url": pdf_url,
             "pdf_hash": pdf_hash,
             "press_sig": press_sig,
-            "last_updated": output_data["updated_at"],
+            "manual_hash": manual_hash,
+            "last_updated": updated_at,
         }
     )
 
-    # ローカルPCからの実行時に GitHub Pages へも即反映
-    publish_to_github_pages(
-        [OUTPUT_HTML, OUTPUT_JSON, STATE_FILE],
-        updated_at=output_data["updated_at"],
-    )
+    # ローカルPCからの実行時に GitHub Pages へも即反映（--no-sync 時はスキップ）
+    if not args.no_sync:
+        publish_to_github_pages(
+            [OUTPUT_HTML, OUTPUT_JSON, STATE_FILE],
+            updated_at=updated_at,
+        )
     logger.info(f"JSON出力完了: {OUTPUT_JSON}（抽出件数: {len(cases)}件）")
 
 

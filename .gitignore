@@ -4,3 +4,4 @@ __pycache__/
 hpai_monitor.log*
 run_hpai_monitor.bat
 .env
+tools/chrome-*-profile/
