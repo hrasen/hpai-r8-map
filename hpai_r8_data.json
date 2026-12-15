@@ -1,15 +1,15 @@
 {
   "meta": {
-    "as_of": "2026-12-10T18:30+09:00",
-    "as_of_label": "農林水産省 最新公表",
-    "checked_at": "2026-12-14T16:47+09:00",
-    "coverage_note": "全国集計（最新・全7事例）＋12/9個別発表まで反映",
+    "as_of": "2026-12-14T15:00+09:00",
+    "as_of_label": "農林水産省 2026年12月14日 15:00時点",
+    "checked_at": "2026-12-15T13:59+09:00",
+    "coverage_note": "全国集計（12/14 15:00・全7事例）",
     "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-    "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-50.pdf"
+    "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-55.pdf"
   },
-  "updated_at": "2026-12-14T16:47:10+09:00",
+  "updated_at": "2026-12-15T13:59:35+09:00",
   "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-50.pdf",
+  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-55.pdf",
   "total_records": 7,
   "cases": [
     {
@@ -93,7 +93,7 @@
       "epidemic_control_start": "11月23日 8時00分",
       "epidemic_control_end": "11月27日 21時30分",
       "epidemic_control_status": "防疫措置完了",
-      "export_restriction_lifted": null,
+      "export_restriction_lifted": "12月12日 16時00分",
       "movement_restriction_lifted": null,
       "source_url": "https://www.maff.go.jp/j/press/syouan/douei/261123.html",
       "lat": 34.769167,
@@ -113,8 +113,8 @@
       "culling_schedule_source_label": "愛知県 殺処分終了資料",
       "pref_portal_url": "https://www.pref.aichi.jp/soshiki/chikusan/chikusan2026-hpai.html",
       "note": "令和8年シーズン国内3例目。11/22通報・立入検査・簡易検査陽性、11/23 8:00遺伝子検査で疑似患畜確認。殺処分対象約8万羽（採卵鶏・ケージ飼い）。移動制限区域（発生農場から半径3km以内）および搬出制限区域（半径3〜10km）を設定。11/27患畜確定・H5N9判明。11/23 8:00殺処分開始、11/26 4:00殺処分終了（82,266羽・殺処分終了時の公表値、区分記載なし、愛知県公表）。11/27 21:30防疫措置完了（愛知県公表）。座標は豊橋市役所位置（農場の正確な場所は非公開のため）。",
-      "restriction_zone_status": "設定",
-      "restriction_zone_note": "移動制限区域（半径3km以内）および搬出制限区域（半径3〜10km）を設定（愛知県公表）（全国集計では未解除）",
+      "restriction_zone_status": "一部解除",
+      "restriction_zone_note": "移動制限区域（半径3km以内）および搬出制限区域（半径3〜10km）を設定（愛知県公表）（搬出制限区域は12月12日 16時00分解除（農水省全国集計）、移動制限区域は未解除）",
       "restriction_zone_source": "https://www.pref.aichi.jp/uploaded/attachment/638363.pdf"
     },
     {
@@ -128,7 +128,7 @@
       "epidemic_control_start": "11月30日 8時00分",
       "epidemic_control_end": "12月1日 18時30分",
       "epidemic_control_status": "防疫措置完了",
-      "export_restriction_lifted": null,
+      "export_restriction_lifted": "12月12日 16時00分",
       "movement_restriction_lifted": null,
       "source_url": "https://www.maff.go.jp/j/press/syouan/douei/261130.html",
       "lat": 34.769167,
@@ -148,8 +148,8 @@
       "culling_schedule_source_label": "愛知県 殺処分終了資料",
       "pref_portal_url": "https://www.pref.aichi.jp/soshiki/chikusan/chikusan2026-hpai.html",
       "note": "令和8年シーズン国内4例目。11/29に立入検査・精密検査、11/30 8:00に疑似患畜確認（今シーズン国内4例目）。飼養状況は約3,700羽（あひる（あいがも））。移動制限区域（発生農場から半径3km以内）および搬出制限区域（半径3〜10km）を設定。殺処分は11/30 8:00開始、11/30 19:30終了（愛知県 殺処分終了資料 638473.pdf）。12/1 18:30防疫措置完了、殺処分羽数は確定値3,605羽（愛知県 防疫措置完了資料 638635.pdf）。12/7患畜確定・H5N9判明（農水省12/7発表 261207_1）。今後の予定（愛知県公表、国と協議の上）：12/12に清浄性確認検査・搬出制限解除検査で陰性なら搬出制限区域を解除、12/23に移動制限区域を解除、12/30に監視強化区域解除検査で陰性なら監視強化区域を解除。座標は豊橋市役所位置（農場の正確な場所は非公開のため）。",
-      "restriction_zone_status": "設定",
-      "restriction_zone_note": "移動制限区域（半径3km以内）および搬出制限区域（半径3〜10km）を設定（愛知県公表）（全国集計では未解除）",
+      "restriction_zone_status": "一部解除",
+      "restriction_zone_note": "移動制限区域（半径3km以内）および搬出制限区域（半径3〜10km）を設定（愛知県公表）（搬出制限区域は12月12日 16時00分解除（農水省全国集計）、移動制限区域は未解除）",
       "restriction_zone_source": "https://www.pref.aichi.jp/uploaded/attachment/638635.pdf"
     },
     {
@@ -210,7 +210,7 @@
       "epidemic_control_start": "12月1日 8時30分",
       "epidemic_control_end": "12月3日 18時30分",
       "epidemic_control_status": "防疫措置完了",
-      "export_restriction_lifted": null,
+      "export_restriction_lifted": "12月15日 0時00分",
       "movement_restriction_lifted": null,
       "source_url": "https://www.maff.go.jp/j/press/syouan/douei/261201.html",
       "lat": 36.02560543,
@@ -230,8 +230,8 @@
       "culling_schedule_source_label": "埼玉県 殺処分完了資料",
       "pref_portal_url": "https://www.pref.saitama.lg.jp/a0908/2026hpaikennaihassei.html",
       "note": "令和8年シーズン国内6例目。11/30通報・立入検査・簡易検査陽性、12/1 8:30遺伝子検査で疑似患畜確認・防疫措置開始。飼養状況は約1.8万羽（採卵鶏・ケージ飼い）。移動制限区域（発生農場から半径3km以内）および搬出制限区域（半径3〜10km）は、12/1の農水省初報では設定する方針とされ、同日付の埼玉県告示第799号で12/1から設定された。殺処分は12/1 10:00開始、12/2 10:00終了、17,504羽（埼玉県公表。速報・確定の区分記載なし）。防疫措置完了 12/3 18:30。12/8患畜確定・H5N1判明（農水省12/8発表 261208）。座標は杉戸町役場位置（農場の正確な場所は非公開のため）。",
-      "restriction_zone_status": "設定",
-      "restriction_zone_note": "12/1農水省初報では「設定する方針」、同日付の埼玉県告示第799号で12/1から設定（全国集計では未解除）",
+      "restriction_zone_status": "一部解除",
+      "restriction_zone_note": "12/1農水省初報では「設定する方針」、同日付の埼玉県告示第799号で12/1から設定（搬出制限区域は12月15日 0時00分解除（農水省全国集計）、移動制限区域は未解除）",
       "restriction_zone_source": "https://www.pref.saitama.lg.jp/kenpou/bn/R08_12/1201_g44/item/28581/g44_20261201i28581.pdf"
     },
     {
