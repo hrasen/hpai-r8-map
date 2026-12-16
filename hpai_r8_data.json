@@ -1,15 +1,15 @@
 {
   "meta": {
-    "as_of": "2026-12-14T15:00+09:00",
-    "as_of_label": "農林水産省 2026年12月14日 15:00時点",
-    "checked_at": "2026-12-15T13:59+09:00",
-    "coverage_note": "全国集計（12/14 15:00・全7事例）",
+    "as_of": "2026-12-16T10:05+09:00",
+    "as_of_label": "農林水産省 最新公表",
+    "checked_at": "2026-12-16T10:05+09:00",
+    "coverage_note": "全国集計（最新・全7事例）＋12/9個別発表まで反映",
     "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-    "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-55.pdf"
+    "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-59.pdf"
   },
-  "updated_at": "2026-12-15T13:59:35+09:00",
+  "updated_at": "2026-12-16T10:05:23+09:00",
   "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-55.pdf",
+  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-59.pdf",
   "total_records": 7,
   "cases": [
     {
