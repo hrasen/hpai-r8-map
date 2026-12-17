@@ -1,15 +1,15 @@
 {
   "meta": {
-    "as_of": "2026-12-16T21:20+09:00",
+    "as_of": "2026-12-17T18:40+09:00",
     "as_of_label": "農林水産省 最新公表",
-    "checked_at": "2026-12-17T11:20+09:00",
+    "checked_at": "2026-12-17T18:40+09:00",
     "coverage_note": "全国集計（最新・全7事例）＋12/9個別発表まで反映",
     "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-    "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-61.pdf"
+    "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-62.pdf"
   },
-  "updated_at": "2026-12-17T11:20:09+09:00",
+  "updated_at": "2026-12-17T18:40:59+09:00",
   "source_page": "https://www.maff.go.jp/j/syouan/douei/tori/r8_hpai_kokunai.html",
-  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-61.pdf",
+  "source_pdf": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-62.pdf",
   "total_records": 7,
   "cases": [
     {
@@ -163,7 +163,7 @@
       "epidemic_control_start": "12月1日 8時00分",
       "epidemic_control_end": "12月5日 16時00分",
       "epidemic_control_status": "防疫措置完了",
-      "export_restriction_lifted": null,
+      "export_restriction_lifted": "12月17日 0時00分",
       "movement_restriction_lifted": null,
       "source_url": "https://www.maff.go.jp/j/press/syouan/douei/261201_1.html",
       "lat": 37.67555192,
@@ -195,8 +195,8 @@
       "culling_schedule_source_label": "新潟県 第3報",
       "pref_portal_url": "https://www.pref.niigata.lg.jp/sec/0/2026toriinflu.html",
       "note": "令和8年シーズン国内5例目。11/30通報・立入検査・簡易検査陽性、12/1 8:00遺伝子検査で疑似患畜確認・防疫措置開始。飼養状況は約5万羽（肉用鶏・平飼い）。関連施設として新潟県新発田市に1施設（約2万羽）。殺処分対象は計約7万羽（阿賀町の農場 約5万羽、新発田市の関連施設 約2万羽）で、全国集計の70,000羽と一致。移動制限区域（発生農場から半径3km以内）および搬出制限区域（半径3〜10km）は、12/1の農水省初報では設定する方針とされ、同日付の新潟県告示第918号で12/1から設定された。殺処分は12/2 23:10に終了、44,274羽（発生農場、速報値）＋18,702羽（関連施設、12/1 19:30終了、速報値）＝計62,976羽（速報値、新潟県公表12/2第3報）。関連施設の清掃・消毒は12/2 15:00終了。防疫措置は発生農場・関連施設とも12/5 16:00完了（新潟県12/5第4報・農水省全国集計）。確定実績は未公表。12/7患畜確定・H5N9判明（農水省12/7発表 261207）。座標は阿賀町役場位置（農場の正確な場所は非公開のため）。",
-      "restriction_zone_status": "設定",
-      "restriction_zone_note": "12/1農水省初報では「設定する方針」、同日付の新潟県告示第918号で12/1から設定（全国集計では未解除）",
+      "restriction_zone_status": "一部解除",
+      "restriction_zone_note": "12/1農水省初報では「設定する方針」、同日付の新潟県告示第918号で12/1から設定（搬出制限区域は12月17日 0時00分解除（農水省全国集計）、移動制限区域は未解除）",
       "restriction_zone_source": "https://kenpo.pref.niigata.lg.jp/bn/R08_12/1201_g1/g1_20261201i34985.pdf"
     },
     {
