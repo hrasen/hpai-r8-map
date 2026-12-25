@@ -1,8 +1,8 @@
 {
-  "pdf_url": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-72.pdf",
-  "pdf_hash": "c070ca96b5ba0b9ede1558f047e353c81fb2fd70d8972a79fc15c6a1dfb65092",
+  "pdf_url": "https://www.maff.go.jp/j/syouan/douei/tori/attach/pdf/r8_hpai_kokunai-74.pdf",
+  "pdf_hash": "bf0fc47a4e4f33109116d7e1ae26b817f9d569749a9cafb06db8ea528a6b4032",
   "press_sig": "d0b72fe1a54f431e6bc6231834360fbf9d4eba81221b7eb39a381a213a300e1e",
   "manual_hash": "10b1a59c7ad0787c60780e1d8598ee999bb90870163b62adfa2b7a7db07044c8",
-  "last_updated": "2026-12-24T19:11:55+09:00",
-  "last_checked": "2026-12-25T11:30+09:00"
+  "last_updated": "2026-12-25T19:20:37+09:00",
+  "last_checked": "2026-12-25T19:20+09:00"
 }
